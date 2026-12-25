@@ -42,3 +42,6 @@
   python -u run_pipeline.py
   ```
   All `7/7` unit tests verify wrap bounds, `-δ_ij` equilibrium, planted-truth ODE recovery, causal zero-lookahead phase extraction, Hilbert `10 Hz` phase recovery, surrogate nulls, SDE bounds, and adaptive zero-lookahead.
+
+* **Cross-Platform Unification:** The causal phase extraction, trigonometric Ridge coupling ID, and FFT surrogate-null architecture is unified directly inside [`phys-quant-engine`](https://github.com/SamaySuratwala/phys-quant-engine) (`src/physquant/models/phase_coupling.py`) across 7 physical commodities (`CL, BZ, RB, HO, NG, HG, GC`, `z = +17.7σ`, `p = 0.0083`).
+* **License:** MIT — see [LICENSE](LICENSE).
