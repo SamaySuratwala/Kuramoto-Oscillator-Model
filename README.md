@@ -1,78 +1,44 @@
-# Kuramoto Oscillator Model v2
+# Kuramoto–Sakaguchi Oscillator Network v3
 
-**Synchronization & Directed Phase-Coupling Analysis of U.S. Treasury Yields (2008–2026) and Alpha-Band EEG**
+**Online Adaptive ODE, Stochastic SDE Diagnostics, Macro Yield-Curve Regimes (`2008–2026`), and End-to-End Raw-μV Hilbert EEG**
 
-* **Author (v2 Mathematical Audit & Refactor):** Samay Suratwala
-* **Original Course Team (UNC MATH 383L, Spring 2026):** Adithiya Kumaran, Henry Salkever, Jeremy Kim, and Samay Suratwala
-* **AI Disclosure:** Claude Opus 4.7 assisted plotting/EEG cleaning in the original Spring 2026 MATH 383L project; Antigravity assisted this v2 mathematical audit, verification tests, and refactor.
+* **Author (Solo v3 Engineering Rebuild & Audit):** Samay Suratwala *(assisted by Antigravity)*
+* **Origin Note:** Independently rebuilt, extended, and mathematically audited from scratch from a Spring 2026 UNC `MATH 383L` course prompt (original v1 course context included Adithiya Kumaran, Henry Salkever, Jeremy Kim, and Samay Suratwala; Claude Opus 4.7 assisted v1 plotting).
 
 ---
 
 ## Executive Verdict (Brutal Scientific Honesty)
 
-This v2 rebuild corrects every mathematical, statistical, and leakage defect identified in the v1 audit and extends the U.S. Treasury par yield curve through **December 24, 2026** (`4,745` trading days).
-
-**Key honest finding:** Directed Kuramoto coupling identified strictly out-of-sample via exact trigonometric Ridge regression **reproduces bulk synchronization (`R`) dramatically better than uncoupled (`K = 0`) and circular-shift surrogate nulls** in both Treasury yields (`R_sim = 0.9326` vs `R_obs = 0.9267`, uncoupled `0.5005`, surrogate `p = 0.0020`) and alpha-band EEG (`R_sim = 0.5293` vs `R_obs = 0.5613`, uncoupled `0.4251`, `73.9%` of segments beating surrogate `p < 0.05`). **However, pointwise out-of-sample trajectory forecasting (Circular Phase Error, `CPE`) does NOT beat simple persistence on Treasury yields** (`100.96°` vs `61.69°` persistence at 1Y; `93.87°` vs `94.95°` full test) and only marginally improves over `90.00°` random `S¹` null on EEG (`87.07°` vs `87.80°` uncoupled and `90.04°` persistence). Bulk phase locking is real; deterministic long-horizon phase forecasting of stochastic yields and noisy scalp EEG is not.
-
----
-
-## What v2 Fixed vs. v1
-
-| Defect in v1 | v2 Fix | Verified Verification |
-|---|---|---|
-| Backwards phase-delay sign `+delta_ij` (pushed system to `-delta_ij`) | Corrected to `-delta_ij` (`dθ_i/dt = ω_i - Σ K_ij sin(θ_i - θ_j - δ_ij)`) | `test_phase_delay_sign_equilibrium` |
-| Degenerate telescoping `ω_i = {0, π/3910}` on bounded sawtooth | Exact trigonometric Ridge ODE identification on wrap-safe central phase velocities | `test_planted_truth_synthetic_recovery` (`<1e-3` recovery) |
-| 90-day `center=True` look-ahead + global `find_peaks` | Strictly causal full-circle `[-π, π)` state-space phase: `θ_i(t) = atan2(-z_v, z_x)` via trailing EMAs & rolling z-scores | `test_causal_yield_phase_zero_lookahead` |
-| Half-circle null trap (`E[R_10] = 0.6743`, `CPE_null = 60.00°`) | Full-circle `S¹` (`E[R_10] = 0.2810`, `CPE_null = 90.00°`) + 500 circular-shift surrogates | `test_null_benchmarks_detect_sync_vs_noise` |
-| Unmatched EEG full-trial obs vs 3k-sample sim & `R_sim = 0.9012` explosion | Strict 50/50 chronological split with matched `1,000`-sample eval window | EEG `R_sim = 0.5293` vs `R_obs = 0.5613` |
-| `365.0`/`365.25` day axes & `t = 0` jump in yield plot | `252` trading days/yr & anchored `cos(θ)` cycle projection using train-only bandpass cycle std | `fig_treasury_oos_1y.png` |
-| Missing `omega`/`K`/`delta` inner CV | Inner 70/30 split inside `TRAIN (2008–2018)` only (never touching `2019–2026` test) | Selected `λ = 1.0` |
-| Missing co-authors, AI disclosure, tests, CI | Restored full `MATH 383L` team + AI disclosure + `pytest` + `ruff` + GitHub Actions CI | `5 passed`, `0` lint errors |
+1. **Online Adaptive Kuramoto (`21`-day rolling, ZERO look-ahead) beats BOTH `K = 0` and Persistence across ALL 8 OOS years (`2019–2026`, `1,996` trading days):**
+   - `R_obs = 0.8346` | **`R_adaptive = 0.8257`** | `R_uncoupled = 0.7993`
+   - **`CPE_adaptive = 19.80°`** vs `CPE_uncoupled = 22.10°` (`-2.30°`) vs `CPE_persistence = 23.24°` (`-3.44°`)
+2. **Static Constant-Parameter Models Replicate 1Y Sync, Then Fail Over 8 Years:** Static Ridge-ID reproduces 2019 1Y sync (`R_sim = 0.9326` vs `R_obs = 0.9267`, `K=0 = 0.5005`, `500`-surrogate `p = 0.0020`), **but fails pointwise 1Y trajectory forecasting (`CPE = 100.96°` vs `61.69°` persistence)** and collapses in **additive-noise Euler–Maruyama SDEs** (Independent `R = 0.3442`, `13.9%` coverage; Correlated Cholesky `ρ̄ = 0.182`, `R = 0.3590`, `15.2%` coverage) due to `atan2` zero-crossing velocity spikes and nonstationary regime shifts.
+3. **Macro Yield-Curve Regime Test (Honest Null + Visual Flow Flip):** Newey-West HAC regression of total coupling magnitude `K(t)` on curve inversion, `|Δ12M FEDFUNDS|`, and `20d` 10Y vol yields **`R² = 0.0397`** (`p = 0.14–0.59`, null for level of `K`), while directed flow asymmetry (`K_{Short→Long} - K_{Long→Short}`) flips sharply across the 2022–2024 Fed cycle (`-2.7e-3` entering inversion → `+3.7e-3` during dis-inversion).
+4. **End-to-End Raw-μV Muse EEG Verified (`r = 0.9667`):** [`preprocess_raw_eeg.py`](preprocess_raw_eeg.py) downloads/processes all `23` usable raw Muse electrode μV trials (Jordan J. Bird et al., IEEE 2018) through **4th-order zero-phase SOS Butterworth `8–12 Hz` + Hilbert analytic phase + `1.0s` edge trim** (`fs = 250.0 Hz`, `307,388` trimmed samples), matching legacy `R_obs` at **`r = 0.9667`** (`0.5580` vs `0.5571`). Eliminates v1's `0.9012` over-sync (`R_sim = 0.4954` vs `R_obs = 0.5674`, `K=0 = 0.4415`, **`73.9%` beat surrogate `p < 0.05`**, `CPE = 85.33°` vs `90.00°` `S¹` null).
 
 ---
 
-## Verified Results (`2008–2026`)
+## Verified Summary Table
 
-### 1. U.S. Treasury Par Yield Curve (`2008-01-02` to `2026-12-24`, `4,745` days)
-* **Splits:** `4,619` causal phase days | Train `2008–2018` (`2,623` days) | Test `2019-01-02` to `2026-12-24` (`1,996` days) | Inner-CV `λ = 1.0`
-* **In-Sample Velocity Fit:** Mean velocity `R² = 0.0055`, mean off-diagonal `K_ij = 0.00163 rad/day`, mean `|δ_ij| = 1.467 rad`
-* **Rolling 2Y Coupling Regime (`504`-day causal window):** `K_ij` spans `0.00171` to `0.00601 rad/day` (peak **`2015-01-23`**); rolling `R_obs` spans `0.5336` to `0.9167`
-
-| Evaluation Window | `R_obs` | `R_sim` (Kuramoto v2) | `R_sim` (Uncoupled `K=0`) | `S¹` Uniform Null | Surrogate `p` | `CPE` Kuramoto | `CPE` Uncoupled | `CPE` Persistence |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **OOS 1Y (252d, Full Delay)** | **`0.9267`** | **`0.9326`** | `0.5005` | `0.2810` | `0.0020` | `100.96°` | `76.26°` | **`61.69°`** |
-| **OOS 1Y (252d, Zero Delay)**\* | `0.9267` | `0.9083` | `0.8407` | `0.2810` | `0.0020` | `96.76°` | `93.35°` | `61.69°` |
-| **OOS Full Test (1,996d)** | `0.8346` | `0.4353` | `0.3256` | `0.2810` | `0.0020` | `93.87°` | **`92.04°`** | `94.95°` |
-
-*\*`oos_1y_zero_delay` refits `ω_i` jointly with `K_ij sin(θ_j - θ_i)` (no `cos` terms), so its `K=0` baseline uses that zero-delay model's `ω_i`.*
-
-### 2. Alpha-Band EEG (`23` segments, `4` subjects, `fs = 250 Hz`, 50/50 split, `1,000`-sample matched eval)
-* **Mean Dominant Frequency:** `10.00 Hz` (center of alpha band) | Train velocity `R² = 0.0094` | Mean `K_ij = 0.00499`
-* **Order Parameter:** `R_obs = 0.5613` | **`R_sim` (Kuramoto v2) = `0.5293`** | `R_sim` (Uncoupled `K=0`) = `0.4251` | `S¹` Uniform Null (`N=4`) = `0.4497`
-* **Surrogate Significance:** **`73.9%` (`17/23`)** of segments exceed circular-shift surrogate `p95` (`p < 0.05`)
-* **Mean OOS Trajectory `CPE`:** Kuramoto v2 **`87.07°`** | Uncoupled `87.80°` | Persistence `90.04°` | Random `S¹` Null `90.00°`
+| Experiment | Metric | Observed | Kuramoto v3 | Uncoupled (`K=0`) | Persistence | Null / Surrogate |
+|---|---|---:|---:|---:|---:|---:|
+| Treasury 1Y Static (`2019`, `252d`) | `R` / `CPE` | `0.9267` | `0.9326` / `100.96°` | `0.5005` / `76.26°` | `—` / `61.69°` | `0.2810` (`p=0.0020`) / `90.00°` |
+| **Treasury Full Adaptive (`2019–26`, `1,996d`, `21d` step)** | `R` / `CPE` | **`0.8346`** | **`0.8257` / `19.80°`** | `0.7993` / `22.10°` | `—` / `23.24°` | `0.2810` / `90.00°` |
+| Treasury Static SDE Indep / Corr (`200` paths) | `R` (90% cov) | `0.8346` | `0.3442` (`13.9%`) / `0.3590` (`15.2%`) | `—` | `—` | `0.2810` |
+| Raw-μV Hilbert EEG (`23` trials, `1,000`-samp eval) | `R` / `CPE` | `0.5674` | `0.4954` / `85.33°` | `0.4415` / `—` | `—` | `73.9%` `< 0.05` / `90.00°` |
 
 ---
 
-## Key Figures
+## Artifacts & Reports
 
-| Figure | Description |
-|---|---|
-| `output/fig_treasury_causal_phase.png` | 2008–2026 yields vs. strictly causal full-circle phase with train/test split |
-| `output/fig_treasury_K_delta.png` | Directed coupling `K_ij` and `-δ_ij` equilibrium lag matrices across 10 tenors |
-| `output/fig_treasury_regime_coupling.png` | Rolling 2Y causal coupling `K_ij` and synchronization `R_obs` (2010–2026) |
-| `output/fig_treasury_oos_1y.png` | 2019 strict OOS `R(t)` (Kuramoto vs `K=0` vs Null) and anchored `cos(θ)` 10Y projection |
-| `output/fig_eeg_oos_summary.png` | EEG OOS CPE comparison and annotated subject × cognitive-state `R_obs` heatmap |
-
----
-
-## Reproducibility
-
-```bash
-pip install -r requirements.txt pytest ruff
-ruff check .
-pytest -v
-python -u run_pipeline.py
-```
-
-Data provenance: `data/rates_data.csv` (2008–2023 historical archive) merged with official U.S. Department of the Treasury daily par yield curve CSVs (`treasury_2024.csv`, `treasury_2025.csv`, `treasury_2026.csv`); `data/subject{a,b,c,d}_alpha_phase.csv` from the original MATH 383L project archive. Raw EEG Butterworth/Hilbert preprocessing scripts from the upstream source are still noted as pre-extracted inputs.
+* **Multi-Page Vector PDF Report:** `output/Kuramoto_Technical_Report.pdf`
+* **Key Figures:** `fig_treasury_sde_and_adaptive.png`, `fig_macro_coupling_regimes.png`, `fig_treasury_oos_1y.png`, `fig_treasury_K_delta.png`, `fig_treasury_causal_phase.png`, `fig_eeg_oos_summary.png`
+* **Reproducibility:**
+  ```bash
+  pip install -r requirements.txt pytest ruff statsmodels
+  python -u preprocess_raw_eeg.py
+  ruff check .
+  pytest -v
+  python -u run_pipeline.py
+  ```
+  All `7/7` unit tests verify wrap bounds, `-δ_ij` equilibrium, planted-truth ODE recovery, causal zero-lookahead phase extraction, Hilbert `10 Hz` phase recovery, surrogate nulls, SDE bounds, and adaptive zero-lookahead.

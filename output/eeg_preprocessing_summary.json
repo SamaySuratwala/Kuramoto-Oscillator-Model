@@ -1,0 +1,269 @@
+{
+  "source": "Jordan J. Bird et al. (2018) IEEE 9th Int. Conf. on Intelligent Systems \u2014 raw Muse uV",
+  "filter": "4th-order zero-phase SOS Butterworth bandpass 8-12 Hz + Hilbert analytic angle + 1.0s edge trim",
+  "n_raw_segments_processed": 23,
+  "total_trimmed_samples": 307388,
+  "mean_empirical_fs_hz": 250.0,
+  "mean_alpha_peak_hz": 9.58,
+  "legacy_vs_hilbert_R_obs": {
+    "n_matched_segments": 23,
+    "legacy_mean_R": 0.5571,
+    "hilbert_verified_mean_R": 0.558,
+    "pearson_corr_R": 0.9667
+  },
+  "segments": [
+    {
+      "file": "subjecta-concentrating-1.csv",
+      "subject": "a",
+      "state": "concentrating",
+      "trial": 1,
+      "raw_samples": 15192,
+      "trimmed_samples": 14692,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.155,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjecta-concentrating-2.csv",
+      "subject": "a",
+      "state": "concentrating",
+      "trial": 2,
+      "raw_samples": 13392,
+      "trimmed_samples": 12892,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.216,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjecta-neutral-1.csv",
+      "subject": "a",
+      "state": "neutral",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.461,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjecta-neutral-2.csv",
+      "subject": "a",
+      "state": "neutral",
+      "trial": 2,
+      "raw_samples": 15216,
+      "trimmed_samples": 14716,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 8.911,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjecta-relaxed-1.csv",
+      "subject": "a",
+      "state": "relaxed",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 10.254,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjecta-relaxed-2.csv",
+      "subject": "a",
+      "state": "relaxed",
+      "trial": 2,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.888,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-concentrating-1.csv",
+      "subject": "b",
+      "state": "concentrating",
+      "trial": 1,
+      "raw_samples": 11364,
+      "trimmed_samples": 10864,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.216,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-concentrating-2.csv",
+      "subject": "b",
+      "state": "concentrating",
+      "trial": 2,
+      "raw_samples": 11376,
+      "trimmed_samples": 10876,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.766,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-neutral-1.csv",
+      "subject": "b",
+      "state": "neutral",
+      "trial": 1,
+      "raw_samples": 15216,
+      "trimmed_samples": 14716,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.277,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-neutral-2.csv",
+      "subject": "b",
+      "state": "neutral",
+      "trial": 2,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.949,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-relaxed-1.csv",
+      "subject": "b",
+      "state": "relaxed",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 10.193,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectb-relaxed-2.csv",
+      "subject": "b",
+      "state": "relaxed",
+      "trial": 2,
+      "raw_samples": 10572,
+      "trimmed_samples": 10072,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.583,
+      "dropout_pct": 0.085
+    },
+    {
+      "file": "subjectc-concentrating-1.csv",
+      "subject": "c",
+      "state": "concentrating",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 10.01,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectc-concentrating-2.csv",
+      "subject": "c",
+      "state": "concentrating",
+      "trial": 2,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.827,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectc-neutral-1.csv",
+      "subject": "c",
+      "state": "neutral",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.827,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectc-neutral-2.csv",
+      "subject": "c",
+      "state": "neutral",
+      "trial": 2,
+      "raw_samples": 2328,
+      "trimmed_samples": 1828,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.338,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectc-relaxed-1.csv",
+      "subject": "c",
+      "state": "relaxed",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.4,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectc-relaxed-2.csv",
+      "subject": "c",
+      "state": "relaxed",
+      "trial": 2,
+      "raw_samples": 15216,
+      "trimmed_samples": 14716,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.766,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectd-concentrating-1.csv",
+      "subject": "d",
+      "state": "concentrating",
+      "trial": 1,
+      "raw_samples": 11364,
+      "trimmed_samples": 10864,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.766,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectd-neutral-1.csv",
+      "subject": "d",
+      "state": "neutral",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.461,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectd-neutral-2.csv",
+      "subject": "d",
+      "state": "neutral",
+      "trial": 2,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 8.911,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectd-relaxed-1.csv",
+      "subject": "d",
+      "state": "relaxed",
+      "trial": 1,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 9.155,
+      "dropout_pct": 0.0
+    },
+    {
+      "file": "subjectd-relaxed-2.csv",
+      "subject": "d",
+      "state": "relaxed",
+      "trial": 2,
+      "raw_samples": 15204,
+      "trimmed_samples": 14704,
+      "empirical_fs_hz": 250.0,
+      "mean_alpha_peak_hz": 10.01,
+      "dropout_pct": 0.0
+    }
+  ]
+}

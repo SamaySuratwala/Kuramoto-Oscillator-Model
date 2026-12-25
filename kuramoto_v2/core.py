@@ -330,3 +330,128 @@ def eval_oos_baselines(
         "CPE_uncoupled": circular_phase_error(eval_obs, sim_unc),
         "CPE_persistence": circular_phase_error(eval_obs, sim_pers),
     }
+
+
+def estimate_innovation_sigma(theta_train_nt: np.ndarray, fit: dict[str, np.ndarray], dt: float = 1.0) -> np.ndarray:
+    """Estimate per-oscillator stochastic diffusion sigma_i (rad / sqrt(dt)) strictly from TRAIN residuals."""
+    th, dth = estimate_phase_velocity(theta_train_nt, dt=dt, method="central")
+    n = th.shape[0]
+    residuals = np.empty_like(dth)
+    for t_i in range(th.shape[1]):
+        pred_v = kuramoto_rhs(0.0, th[:, t_i], fit["omega"], fit["K"], fit["delta"])
+        residuals[:, t_i] = dth[:, t_i] - pred_v
+    # Match Euler-Maruyama increment variance: Var(dtheta_resid * dt) = sigma^2 * dt => sigma = std(resid) * sqrt(dt)
+    sigma = np.std(residuals, axis=1, ddof=1) * np.sqrt(dt)
+    return np.maximum(sigma, 1e-6).reshape(n)
+
+
+def estimate_innovation_cholesky(theta_train_nt: np.ndarray, fit: dict[str, np.ndarray], dt: float = 1.0) -> tuple[np.ndarray, float]:
+    """Estimate correlated Brownian diffusion Cholesky L (dtheta_resid * sqrt(dt) ~ N(0, L L^T)) strictly on TRAIN.
+
+    Returns (L, mean_offdiag_corr) exposing common macro factor structure across tenors.
+    """
+    th, dth = estimate_phase_velocity(theta_train_nt, dt=dt, method="central")
+    residuals = np.empty_like(dth)
+    for t_i in range(th.shape[1]):
+        residuals[:, t_i] = dth[:, t_i] - kuramoto_rhs(0.0, th[:, t_i], fit["omega"], fit["K"], fit["delta"])
+    cov = np.cov(residuals) * dt
+    cov = 0.5 * (cov + cov.T) + np.eye(th.shape[0]) * 1e-10
+    corr = np.corrcoef(residuals)
+    L = np.linalg.cholesky(cov)
+    return L, mean_offdiag(corr)
+
+
+def simulate_stochastic_kuramoto_sde(
+    theta0: np.ndarray,
+    omega: np.ndarray,
+    K: np.ndarray,
+    delta: np.ndarray,
+    sigma: np.ndarray,
+    n_steps: int,
+    n_paths: int = 200,
+    dt: float = 1.0,
+    n_substeps: int = 4,
+    seed: int = 42,
+    chol_L: np.ndarray | None = None,
+) -> np.ndarray:
+    """Vectorized Euler-Maruyama solver for Stochastic Kuramoto-Sakaguchi SDE:
+        d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + (L dW)_i.
+    If chol_L is None, uses diagonal independent noise sigma_i dW_i; otherwise correlated macro shocks L dW_t.
+    """
+    n = len(theta0)
+    rng = np.random.default_rng(seed)
+    K_z = np.array(K, dtype=np.float64, copy=True)
+    delta_z = np.array(delta, dtype=np.float64, copy=True)
+    np.fill_diagonal(K_z, 0.0)
+    np.fill_diagonal(delta_z, 0.0)
+    h = dt / float(n_substeps)
+    sqh = np.sqrt(h)
+    sig = np.asarray(sigma, dtype=np.float64)[None, :]  # (1, N)
+    om = np.asarray(omega, dtype=np.float64)[None, :]
+
+    th = np.repeat(np.asarray(theta0, dtype=np.float64)[None, :], n_paths, axis=0)  # (P, N)
+    R_paths = np.empty((n_paths, n_steps), dtype=np.float64)
+    R_paths[:, 0] = np.abs(np.mean(np.exp(1j * th), axis=1))
+
+    for t in range(1, n_steps):
+        for _ in range(n_substeps):
+            diff = th[:, :, None] - th[:, None, :]
+            coup = np.sum(K_z[None, :, :] * np.sin(diff - delta_z[None, :, :]), axis=2)
+            z = rng.standard_normal((n_paths, n)) * sqh
+            noise = (z @ chol_L.T) if chol_L is not None else (sig * z)
+            th = wrap_to_pi(th + (om - coup) * h + noise)
+        R_paths[:, t] = np.abs(np.mean(np.exp(1j * th), axis=1))
+    return R_paths
+
+
+def run_adaptive_kuramoto_oos(
+    all_phase_nt: np.ndarray,
+    test_start_idx: int,
+    train_window: int = 504,
+    rebalance_step: int = 21,
+    ridge_alpha: float = 1.0,
+    dt: float = 1.0,
+) -> dict[str, object]:
+    """Strictly causal rolling adaptive Kuramoto OOS benchmark across the FULL test horizon.
+
+    At each block start `idx >= test_start_idx`, fits (omega, K, delta) ONLY on [idx - train_window : idx]
+    (zero future look-ahead!), integrates forward `block_len` steps from observed `theta[idx]`,
+    and stitches non-overlapping OOS trajectories vs Uncoupled (K=0) & Persistence.
+    """
+    n, t_tot = all_phase_nt.shape
+    t_test = t_tot - test_start_idx
+    sim_ad = np.empty((n, t_test), dtype=np.float64)
+    sim_unc = np.empty((n, t_test), dtype=np.float64)
+    sim_pers = np.empty((n, t_test), dtype=np.float64)
+
+    pos = 0
+    for idx in range(test_start_idx, t_tot, rebalance_step):
+        end_i = min(idx + rebalance_step, t_tot)
+        blk = end_i - idx
+        win_start = max(0, idx - train_window)
+        fit = fit_kuramoto_ridge(all_phase_nt[:, win_start:idx], dt=dt, ridge_alpha=ridge_alpha)
+        th0 = all_phase_nt[:, idx]
+        sim_ad[:, pos : pos + blk] = integrate_kuramoto(th0, fit["omega"], fit["K"], fit["delta"], n_steps=blk, dt=dt)
+        sim_unc[:, pos : pos + blk] = integrate_kuramoto(
+            th0, fit["omega"], np.zeros((n, n)), np.zeros((n, n)), n_steps=blk, dt=dt
+        )
+        sim_pers[:, pos : pos + blk] = np.repeat(th0[:, None], blk, axis=1)
+        pos += blk
+
+    obs = all_phase_nt[:, test_start_idx:]
+    return {
+        "train_window": train_window,
+        "rebalance_step": rebalance_step,
+        "n_test_steps": t_test,
+        "R_obs_series": order_parameter(obs),
+        "R_sim_adaptive_series": order_parameter(sim_ad),
+        "R_sim_uncoupled_series": order_parameter(sim_unc),
+        "R_obs_mean": float(order_parameter(obs).mean()),
+        "R_sim_adaptive_mean": float(order_parameter(sim_ad).mean()),
+        "R_sim_uncoupled_mean": float(order_parameter(sim_unc).mean()),
+        "PLV_obs_offdiag": mean_offdiag(plv_matrix(obs)),
+        "PLV_sim_adaptive_offdiag": mean_offdiag(plv_matrix(sim_ad)),
+        "CPE_adaptive": circular_phase_error(obs, sim_ad),
+        "CPE_uncoupled": circular_phase_error(obs, sim_unc),
+        "CPE_persistence": circular_phase_error(obs, sim_pers),
+    }

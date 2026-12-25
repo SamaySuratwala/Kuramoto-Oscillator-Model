@@ -133,3 +133,42 @@ def test_null_benchmarks_detect_sync_vs_noise() -> None:
     assert order_parameter(locked).mean() > 0.99
     assert np.allclose(np.diag(plv_matrix(locked)), 1.0)
     assert circular_phase_error(locked, locked)["mean_deg"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_hilbert_recovers_10hz_phase() -> None:
+    from preprocess_raw_eeg import extract_alpha_phase_hilbert
+
+    fs = 256.0
+    t = np.arange(0.0, 6.0, 1.0 / fs)
+    sig = 25.0 * np.cos(2.0 * np.pi * 10.0 * t + 0.4) + 2.0 * np.cos(2.0 * np.pi * 2.0 * t)
+    ph, peak_hz = extract_alpha_phase_hilbert(sig, fs_hz=fs, trim_sec=1.0)
+    true_ph = wrap_to_pi(2.0 * np.pi * 10.0 * t[256:-256] + 0.4)
+    err = np.abs(wrap_to_pi(ph - true_ph)).mean()
+    assert abs(peak_hz - 10.0) <= 0.5
+    assert err < 0.15
+
+
+def test_stochastic_sde_and_adaptive_kuramoto_zero_lookahead() -> None:
+    from kuramoto_v2.core import (
+        run_adaptive_kuramoto_oos,
+        simulate_stochastic_kuramoto_sde,
+    )
+
+    rng = np.random.default_rng(11)
+    th0 = np.zeros(4)
+    K = 0.05 * (np.ones((4, 4)) - np.eye(4))
+    R_p = simulate_stochastic_kuramoto_sde(
+        th0, np.zeros(4), K, np.zeros((4, 4)), np.full(4, 0.02), n_steps=40, n_paths=30, seed=9
+    )
+    assert R_p.shape == (30, 40)
+    assert np.all(np.isfinite(R_p))
+    assert R_p.min() >= 0.0 and R_p.max() <= 1.0001
+    assert R_p.mean() > 0.70
+
+    # Zero-lookahead check: changing future phases after t=120 must NOT affect t=100..119 adaptive predictions
+    all_ph = rng.uniform(-np.pi, np.pi, size=(4, 150))
+    res1 = run_adaptive_kuramoto_oos(all_ph, test_start_idx=100, train_window=60, rebalance_step=20, ridge_alpha=1.0)
+    all_ph2 = all_ph.copy()
+    all_ph2[:, 120:] = rng.uniform(-np.pi, np.pi, size=(4, 30))
+    res2 = run_adaptive_kuramoto_oos(all_ph2, test_start_idx=100, train_window=60, rebalance_step=20, ridge_alpha=1.0)
+    assert np.allclose(res1["R_sim_adaptive_series"][:20], res2["R_sim_adaptive_series"][:20], atol=1e-12)

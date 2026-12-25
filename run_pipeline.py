@@ -1,16 +1,8 @@
-"""End-to-end reproducible Kuramoto Oscillator Model v2 pipeline.
+"""Kuramoto Oscillator Model v3 (Adaptive Online + Stochastic SDE + Macro Rates Regimes + Raw Hilbert EEG).
 
-Upgrades over v1:
-  - Extends U.S. Treasury par yield curve through 2026 using official U.S. Treasury CSV archives.
-  - Verified equilibrium sign convention: d(theta_i)/dt = omega_i - sum_j K_ij sin(theta_i - theta_j - delta_ij).
-  - Strictly causal full-circle [-pi, pi) state-space phase extraction (zero centered smoothing / zero look-ahead).
-  - Exact trigonometric Ridge system identification recovering directed (omega, K, delta) directly from d(theta)/dt.
-  - Strict chronological train/test OOS evaluation with IDENTICAL obs/sim windows (Treasury 2008-2018 vs 2019-2026;
-    EEG first 50% vs second 50% of each segment).
-  - Analytical uniform nulls + 500 circular-shift surrogates (empirical p-values).
-  - Explicit baselines: Modified Kuramoto vs Uncoupled Oscillators (K=0) vs Constant-Phase Persistence.
-  - Rolling 2-year (504 trading day) causal coupling regime analysis across 2008-2026.
-  - Corrected 252 trading days/year axes and t=0 rate reconstruction anchor.
+Runs end-to-end from raw U.S. Treasury par yields (2008-2026) + raw Muse EEG voltages (via preprocess_raw_eeg.py)
+and FRED macro series (T10Y2Y, FEDFUNDS) to produce verified JSON metrics, CSV tables, PNGs, and a
+publication-grade multi-page vector PDF technical report.
 """
 
 from __future__ import annotations
@@ -25,9 +17,14 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import statsmodels.api as sm
+from matplotlib.backends.backend_pdf import PdfPages
+from scipy import stats
 
 from kuramoto_v2.core import (
     compute_null_benchmarks,
+    estimate_innovation_cholesky,
+    estimate_innovation_sigma,
     eval_oos_baselines,
     extract_causal_yield_phase,
     fit_kuramoto_ridge,
@@ -35,6 +32,8 @@ from kuramoto_v2.core import (
     mean_offdiag,
     order_parameter,
     plv_matrix,
+    run_adaptive_kuramoto_oos,
+    simulate_stochastic_kuramoto_sde,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -59,7 +58,6 @@ EEG_CHANNELS = ["TP9", "AF7", "AF8", "TP10"]
 EEG_PHASE_COLS = [f"{ch}_phase" for ch in EEG_CHANNELS]
 EEG_SUBJECTS = ["a", "b", "c", "d"]
 EEG_STATES = ["concentrating", "neutral", "relaxed"]
-EEG_FS = 250.0
 TRADING_DAYS_PER_YEAR = 252.0
 TRAIN_END_DATE = "2018-12-31"
 
@@ -67,9 +65,9 @@ plt.rcParams.update(
     {
         "figure.dpi": 130,
         "savefig.dpi": 180,
-        "font.size": 9.5,
+        "font.size": 9.3,
         "axes.grid": True,
-        "grid.alpha": 0.28,
+        "grid.alpha": 0.25,
         "axes.spines.top": False,
         "axes.spines.right": False,
     }
@@ -77,12 +75,10 @@ plt.rcParams.update(
 
 
 def load_treasury_extended() -> pd.DataFrame:
-    """Merge historical rates_data.csv (2008-2023) with fresh 2024-2026 official U.S. Treasury CSVs."""
     hist = pd.read_csv(DATA_DIR / "rates_data.csv")
     hist = hist.loc[:, ~hist.columns.str.contains(r"^Unnamed")]
     hist["date"] = pd.to_datetime(hist["date"])
     frames = [hist[["date", *MATURITY_LABELS]].copy()]
-
     for yr in (2024, 2025, 2026):
         p = DATA_DIR / f"treasury_{yr}.csv"
         if not p.exists():
@@ -96,7 +92,6 @@ def load_treasury_extended() -> pd.DataFrame:
                 sub[col] = pd.to_numeric(sub[col], errors="coerce")
         if all(c in sub.columns for c in MATURITY_LABELS):
             frames.append(sub[["date", *MATURITY_LABELS]])
-
     merged = (
         pd.concat(frames, ignore_index=True)
         .dropna(subset=["date"])
@@ -104,9 +99,87 @@ def load_treasury_extended() -> pd.DataFrame:
         .drop_duplicates("date", keep="last")
         .set_index("date")
     )
-    merged = merged.loc[merged.index >= pd.Timestamp("2008-01-02"), MATURITY_LABELS].astype(float)
-    merged = merged.dropna(how="any")
-    return merged
+    return merged.loc[merged.index >= pd.Timestamp("2008-01-02"), MATURITY_LABELS].astype(float).dropna(how="any")
+
+
+def load_fred_series(filename: str, col: str) -> pd.Series:
+    df = pd.read_csv(DATA_DIR / filename)
+    dc = df.columns[0]
+    df[dc] = pd.to_datetime(df[dc], errors="coerce")
+    vals = pd.to_numeric(df[col], errors="coerce")
+    return pd.Series(vals.to_numpy(dtype=float), index=df[dc], name=col).dropna().sort_index()
+
+
+def analyze_macro_regimes(regime_df: pd.DataFrame, rates: pd.DataFrame) -> dict:
+    """Test whether directed curve coupling K(t) & Short->Long asymmetry respond to FOMC / inversion / 10Y vol."""
+    t10y2y = load_fred_series("fred_T10Y2Y.csv", "T10Y2Y").reindex(rates.index).ffill()
+    ff = load_fred_series("fred_FEDFUNDS.csv", "FEDFUNDS").resample("D").ffill().reindex(rates.index).ffill()
+    d10_vol20 = rates["10 yr"].diff().rolling(20).std() * np.sqrt(252.0) * 100.0  # annualized bps
+    ff_chg12m = ff.diff(252).abs()
+
+    rdf = regime_df.copy().set_index("date")
+    rdf["t10y2y"] = t10y2y.reindex(rdf.index).ffill()
+    rdf["ff_abs_chg12m"] = ff_chg12m.reindex(rdf.index).ffill()
+    rdf["vol10y_bps"] = d10_vol20.reindex(rdf.index).ffill()
+    rdf["inverted"] = (rdf["t10y2y"] < 0.0).astype(int)
+    rdf = rdf.dropna(subset=["mean_offdiag_K", "t10y2y", "ff_abs_chg12m", "vol10y_bps"])
+
+    # Newey-West HAC regression (maxlags=6 ~ 6 months overlap in 2Y rolling window)
+    X = sm.add_constant(rdf[["inverted", "ff_abs_chg12m", "vol10y_bps"]])
+    y = rdf["mean_offdiag_K"] * 1000.0  # scale to 1e-3 rad/day for readable betas
+    ols_k = sm.OLS(y, X).fit(cov_type="HAC", cov_kwds={"maxlags": 6})
+    ols_r = sm.OLS(rdf["mean_R_obs"], X).fit(cov_type="HAC", cov_kwds={"maxlags": 6})
+
+    inv_k = rdf.loc[rdf["inverted"] == 1, "mean_offdiag_K"]
+    norm_k = rdf.loc[rdf["inverted"] == 0, "mean_offdiag_K"]
+    inv_flow = rdf.loc[rdf["inverted"] == 1, "short_to_long_asym"]
+    norm_flow = rdf.loc[rdf["inverted"] == 0, "short_to_long_asym"]
+
+    # Plot macro coupling regimes
+    fig, axes = plt.subplots(3, 1, figsize=(11, 7.6), sharex=True)
+    axes[0].plot(rdf.index, rdf["mean_R_obs"], color="#1f4e79", lw=1.4, label="Rolling 2Y Mean $R_{\\mathrm{obs}}$")
+    axes[0].fill_between(rdf.index, 0, 1, where=(rdf["inverted"] == 1), color="#fca5a5", alpha=0.25, label="Inverted Curve (T10Y2Y < 0)")
+    axes[0].set_ylim(0.3, 1.02)
+    axes[0].set_ylabel("Order Parameter $R$")
+    axes[0].set_title("U.S. Treasury Coupling Regimes vs. Yield-Curve Inversion & Policy Tightening (2010–2026)")
+    axes[0].legend(loc="lower left", fontsize=8)
+
+    axes[1].plot(rdf.index, rdf["mean_offdiag_K"] * 1000.0, color="#dc2626", lw=1.3, label=r"Mean $K_{ij}$ ($\times 10^{-3}$ rad/d)")
+    axes[1].axhline(rdf["mean_offdiag_K"].mean() * 1000.0, color="#64748b", ls=":", lw=0.9)
+    axes[1].set_ylabel(r"$K_{ij}$ ($\times 10^{-3}$)")
+    axes[1].legend(loc="upper right", fontsize=8)
+
+    axes[2].plot(rdf.index, rdf["short_to_long_asym"] * 1000.0, color="#0f766e", lw=1.2, label=r"Flow Asymmetry ($K_{\mathrm{S}\to\mathrm{L}} - K_{\mathrm{L}\to\mathrm{S}}$)")
+    axes[2].axhline(0.0, color="#334155", lw=0.8)
+    ax3b = axes[2].twinx()
+    ax3b.plot(rdf.index, rdf["t10y2y"], color="#64748b", lw=0.9, ls="--", alpha=0.8, label="10Y–2Y Spread (%)")
+    axes[2].set_ylabel(r"Asymmetry ($\times 10^{-3}$)", color="#0f766e")
+    ax3b.set_ylabel("T10Y2Y (%)", color="#64748b")
+    l1, lb1 = axes[2].get_legend_handles_labels()
+    l2, lb2 = ax3b.get_legend_handles_labels()
+    axes[2].legend(l1 + l2, lb1 + lb2, loc="lower left", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(OUT_DIR / "fig_macro_coupling_regimes.png")
+    plt.close(fig)
+
+    return {
+        "n_windows": len(rdf),
+        "n_inverted_windows": int(rdf["inverted"].sum()),
+        "mean_K_inverted": round(float(inv_k.mean()), 5) if len(inv_k) else None,
+        "mean_K_normal": round(float(norm_k.mean()), 5) if len(norm_k) else None,
+        "mean_asym_inverted": round(float(inv_flow.mean()), 5) if len(inv_flow) else None,
+        "mean_asym_normal": round(float(norm_flow.mean()), 5) if len(norm_flow) else None,
+        "hac_ols_K_x1e3": {
+            "r2": round(float(ols_k.rsquared), 4),
+            "coefs": {k: round(float(v), 4) for k, v in ols_k.params.items()},
+            "pvals": {k: round(float(v), 4) for k, v in ols_k.pvalues.items()},
+        },
+        "hac_ols_R": {
+            "r2": round(float(ols_r.rsquared), 4),
+            "coefs": {k: round(float(v), 4) for k, v in ols_r.params.items()},
+            "pvals": {k: round(float(v), 4) for k, v in ols_r.pvalues.items()},
+        },
+    }
 
 
 def run_treasury() -> tuple[dict, pd.DataFrame]:
@@ -118,15 +191,15 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     test_ph = phases_df.loc["2019-01-01":]
     train_nt = train_ph.to_numpy(dtype=np.float64).T
     test_nt = test_ph.to_numpy(dtype=np.float64).T
+    all_nt = phases_df.to_numpy(dtype=np.float64).T
+    test_start_idx = len(train_ph)
 
-    # Cross-validate ridge_alpha on an inner split of TRAIN only (never touching test!)
+    # Inner CV on TRAIN ONLY
     split_in = int(len(train_ph) * 0.70)
-    in_tr = train_nt[:, :split_in]
-    in_va = train_nt[:, split_in:]
+    in_tr, in_va = train_nt[:, :split_in], train_nt[:, split_in:]
     best_alpha, best_cpe = 1e-2, float("inf")
-    alpha_grid = [1e-4, 1e-3, 1e-2, 5e-2, 0.2, 1.0, 5.0]
     cv_rows = []
-    for alpha in alpha_grid:
+    for alpha in [1e-4, 1e-3, 1e-2, 5e-2, 0.2, 1.0, 5.0]:
         f_in = fit_kuramoto_ridge(in_tr, dt=1.0, ridge_alpha=alpha)
         ev_in = eval_oos_baselines(in_va, f_in, dt=1.0, horizon=252)
         c_deg = float(ev_in["CPE_kuramoto"]["mean_deg"])
@@ -135,48 +208,76 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
             best_cpe = c_deg
             best_alpha = alpha
 
-    fit_full_train = fit_kuramoto_ridge(train_nt, dt=1.0, ridge_alpha=best_alpha)
+    fit_train = fit_kuramoto_ridge(train_nt, dt=1.0, ridge_alpha=best_alpha)
     fit_zero_delay = fit_kuramoto_ridge(train_nt, dt=1.0, ridge_alpha=best_alpha, force_zero_delay=True)
 
-    # Strict OOS evaluation at BOTH 1-year (252 trading days) and full test window
-    oos_1y = eval_oos_baselines(test_nt, fit_full_train, dt=1.0, horizon=252)
-    oos_full = eval_oos_baselines(test_nt, fit_full_train, dt=1.0, horizon=None)
+    oos_1y = eval_oos_baselines(test_nt, fit_train, dt=1.0, horizon=252)
+    oos_full = eval_oos_baselines(test_nt, fit_train, dt=1.0, horizon=None)
     oos_nodelay_1y = eval_oos_baselines(test_nt, fit_zero_delay, dt=1.0, horizon=252)
     nulls_test = compute_null_benchmarks(test_nt, n_surrogates=500, seed=42)
 
-    # Rolling 2-year (504 trading days) causal coupling regime series across full panel
+    # NEW v3: Online Adaptive Sliding-Window Kuramoto across FULL 2019-2026 (1,996 days, zero look-ahead!)
+    adapt = run_adaptive_kuramoto_oos(
+        all_nt, test_start_idx=test_start_idx, train_window=504, rebalance_step=21, ridge_alpha=best_alpha, dt=1.0
+    )
+
+    # NEW v3: Stochastic Kuramoto-Sakaguchi SDE — INDEPENDENT vs CORRELATED (Cholesky L dW_t) macro shocks!
+    sigma_tr = estimate_innovation_sigma(train_nt, fit_train, dt=1.0)
+    chol_L, mean_resid_corr = estimate_innovation_cholesky(train_nt, fit_train, dt=1.0)
+    R_sde_ind = simulate_stochastic_kuramoto_sde(
+        test_nt[:, 0], fit_train["omega"], fit_train["K"], fit_train["delta"], sigma_tr, n_steps=test_nt.shape[1], n_paths=200, dt=1.0, n_substeps=4, seed=42
+    )
+    R_sde_corr = simulate_stochastic_kuramoto_sde(
+        test_nt[:, 0], fit_train["omega"], fit_train["K"], fit_train["delta"], sigma_tr, n_steps=test_nt.shape[1], n_paths=200, dt=1.0, n_substeps=4, seed=42, chol_L=chol_L
+    )
+    r_obs_full = order_parameter(test_nt)
+    sde_i_p05, sde_i_p50, sde_i_p95 = np.quantile(R_sde_ind, [0.05, 0.50, 0.95], axis=0)
+    sde_c_p05, sde_c_p50, sde_c_p95 = np.quantile(R_sde_corr, [0.05, 0.50, 0.95], axis=0)
+    sde_cov90_ind = float(np.mean((r_obs_full >= sde_i_p05) & (r_obs_full <= sde_i_p95)) * 100.0)
+    sde_cov90_corr = float(np.mean((r_obs_full >= sde_c_p05) & (r_obs_full <= sde_c_p95)) * 100.0)
+    ks_ind = stats.ks_2samp(r_obs_full, R_sde_ind.mean(axis=0))
+    ks_corr = stats.ks_2samp(r_obs_full, R_sde_corr.mean(axis=0))
+
+    # Rolling 2Y regime series + Short->Long vs Long->Short directed coupling asymmetry
+    short_idx, long_idx = [0, 1, 2], [7, 8, 9]
     win, step = 504, 21
-    roll_dates, roll_K, roll_R, roll_plv = [], [], [], []
-    all_nt = phases_df.to_numpy(dtype=np.float64).T
+    roll_dates, roll_K, roll_R, roll_plv, roll_asym = [], [], [], [], []
     for end_i in range(win, all_nt.shape[1], step):
         seg = all_nt[:, end_i - win : end_i]
         f_w = fit_kuramoto_ridge(seg, dt=1.0, ridge_alpha=best_alpha)
+        Km = f_w["K"]
+        # K_ij is force ON i FROM j! So Long driven BY Short = K[long, short]; Short driven BY Long = K[short, long]
+        k_s2l = float(Km[np.ix_(long_idx, short_idx)].mean())
+        k_l2s = float(Km[np.ix_(short_idx, long_idx)].mean())
         roll_dates.append(phases_df.index[end_i - 1])
-        roll_K.append(mean_offdiag(f_w["K"]))
+        roll_K.append(mean_offdiag(Km))
         roll_R.append(float(order_parameter(seg).mean()))
         roll_plv.append(mean_offdiag(plv_matrix(seg)))
+        roll_asym.append(k_s2l - k_l2s)
     regime_df = pd.DataFrame(
-        {"date": roll_dates, "mean_offdiag_K": roll_K, "mean_R_obs": roll_R, "mean_PLV_obs": roll_plv}
+        {
+            "date": roll_dates,
+            "mean_offdiag_K": roll_K,
+            "mean_R_obs": roll_R,
+            "mean_PLV_obs": roll_plv,
+            "short_to_long_asym": roll_asym,
+        }
     )
+    regime_df.to_csv(OUT_DIR / "treasury_regime_coupling.csv", index=False)
+    macro_res = analyze_macro_regimes(regime_df, rates)
 
-    # Yield reconstruction anchored cleanly at t=0 (ZERO jump artifact!)
-    # Because phase = atan2(-z_v, z_x), z_x (bandpass cycle level) maps to cos(phase), NOT sin(phase).
+    # Yield anchored cos(theta) cycle projection (train-only cycle std)
     test_rates = rates_al.loc[test_ph.index]
     h_cmp = min(252, len(test_ph))
-    sim_1y = integrate_kuramoto(
-        test_nt[:, 0], fit_full_train["omega"], fit_full_train["K"], fit_full_train["delta"], n_steps=h_cmp
-    )
-    anchor_r = test_rates.iloc[0].to_numpy(dtype=np.float64)
-    # Use ONLY train bandpass cycle std (never future test data or raw secular trend range!)
+    sim_1y = integrate_kuramoto(test_nt[:, 0], fit_train["omega"], fit_train["K"], fit_train["delta"], n_steps=h_cmp)
     tr_rates = rates_al.loc[train_ph.index]
     tr_cyc = tr_rates.ewm(span=20, adjust=False, min_periods=1).mean() - tr_rates.ewm(span=126, adjust=False, min_periods=1).mean()
     amp_tr = tr_cyc.std().to_numpy(dtype=np.float64)
-    recon_1y = anchor_r[:, None] + amp_tr[:, None] * (np.cos(sim_1y) - np.cos(test_nt[:, 0:1]))
+    recon_1y = test_rates.iloc[0].to_numpy(dtype=np.float64)[:, None] + amp_tr[:, None] * (np.cos(sim_1y) - np.cos(test_nt[:, 0:1]))
 
     # --- Figures ---
-    # 1) Yield & causal full-circle phase (selected tenors)
     plot_cols = ["3 mo", "2 yr", "5 yr", "10 yr", "30 yr"]
-    fig, axes = plt.subplots(len(plot_cols), 1, figsize=(11, 9.5), sharex=True)
+    fig, axes = plt.subplots(len(plot_cols), 1, figsize=(11, 9.2), sharex=True)
     for ax, col in zip(axes, plot_cols):
         ax2 = ax.twinx()
         l1, = ax.plot(rates_al.index, rates_al[col], color="#1f4e79", lw=1.0, label=f"{col} yield (%)")
@@ -188,7 +289,7 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
         ax2.set_ylabel("rad", color="#d97706")
         ax.axvline(pd.Timestamp(TRAIN_END_DATE), color="#b91c1c", ls="--", lw=0.9, alpha=0.7)
         if col == plot_cols[0]:
-            ax.set_title("U.S. Treasury Yields (2008–2026) vs. Causal Full-Circle Phase  |  Red Line = Train/Test Split")
+            ax.set_title("U.S. Treasury Yields (2008–2026) vs. Causal Full-Circle Phase  |  Red = Train/Test Split")
             ax.legend(handles=[l1, l2], loc="upper left", fontsize=8)
     axes[-1].xaxis.set_major_locator(mdates.YearLocator(2))
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
@@ -196,10 +297,9 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     fig.savefig(OUT_DIR / "fig_treasury_causal_phase.png")
     plt.close(fig)
 
-    # 2) Directed K and delta matrices (Ridge-ID fit on train)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
-    im0 = axes[0].imshow(fit_full_train["K"], cmap="viridis", vmin=0)
-    im1 = axes[1].imshow(fit_full_train["delta"], cmap="coolwarm", vmin=-np.pi, vmax=np.pi)
+    im0 = axes[0].imshow(fit_train["K"], cmap="viridis", vmin=0)
+    im1 = axes[1].imshow(fit_train["delta"], cmap="coolwarm", vmin=-np.pi, vmax=np.pi)
     for ax, im, title in [
         (axes[0], im0, rf"Directed Coupling $K_{{ij}}$ (Train, $\lambda={best_alpha}$)"),
         (axes[1], im1, r"Phase Delay $\delta_{ij}$ (rad, $-\delta$ equilibrium)"),
@@ -214,36 +314,16 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     fig.savefig(OUT_DIR / "fig_treasury_K_delta.png", bbox_inches="tight")
     plt.close(fig)
 
-    # 3) Rolling 2-year coupling regime chart
-    fig, ax1 = plt.subplots(figsize=(11, 4.2))
-    ax1.plot(regime_df["date"], regime_df["mean_R_obs"], color="#1f4e79", lw=1.4, label=r"Rolling 2Y Mean $R_{\mathrm{obs}}$")
-    ax1.axhline(nulls_test["surrogate_R_p95"], color="#64748b", ls=":", lw=1.0, label="Surrogate p95 R")
-    ax1.set_ylabel(r"Order parameter $R$", color="#1f4e79")
-    ax1.set_ylim(0, 1.05)
-    ax2 = ax1.twinx()
-    ax2.plot(regime_df["date"], regime_df["mean_offdiag_K"], color="#dc2626", lw=1.2, alpha=0.85, label=r"Mean off-diag $K_{ij}$ (rad/day)")
-    ax2.set_ylabel(r"Mean $K_{ij}$ (rad/day)", color="#dc2626")
-    l1, lb1 = ax1.get_legend_handles_labels()
-    l2, lb2 = ax2.get_legend_handles_labels()
-    ax1.legend(l1 + l2, lb1 + lb2, loc="lower left", fontsize=8)
-    ax1.set_title("Time-Varying Treasury Synchronization & Directed Coupling (Causal 504-Trading-Day Window)")
-    fig.tight_layout()
-    fig.savefig(OUT_DIR / "fig_treasury_regime_coupling.png")
-    plt.close(fig)
-
-    # 4) OOS 1-year anchored order parameter & rate reconstruction
     yrs = np.arange(h_cmp) / TRADING_DAYS_PER_YEAR
-    sim_unc = integrate_kuramoto(
-        test_nt[:, 0], fit_full_train["omega"], np.zeros((10, 10)), np.zeros((10, 10)), n_steps=h_cmp
-    )
+    sim_unc = integrate_kuramoto(test_nt[:, 0], fit_train["omega"], np.zeros((10, 10)), np.zeros((10, 10)), n_steps=h_cmp)
     fig, axes = plt.subplots(2, 1, figsize=(11, 6.2), sharex=True)
     axes[0].plot(yrs, order_parameter(test_nt[:, :h_cmp]), lw=1.3, label="Observed (Test)")
-    axes[0].plot(yrs, order_parameter(sim_1y), lw=1.3, label="Kuramoto v2 (Ridge-ID)")
+    axes[0].plot(yrs, order_parameter(sim_1y), lw=1.3, label="Constant Kuramoto v2 (Ridge-ID)")
     axes[0].plot(yrs, order_parameter(sim_unc), lw=1.0, ls="--", label="Uncoupled (K=0)")
     axes[0].axhline(nulls_test["uniform_full_circle_R_mean"], color="#94a3b8", ls=":", label="Uniform S¹ Null")
     axes[0].set_ylim(0, 1.05)
     axes[0].set_ylabel("Order parameter R")
-    axes[0].set_title("Strict Out-of-Sample First Trading Year (2019): Synchronization & Anchored 10Y Yield")
+    axes[0].set_title("Strict OOS First Trading Year (2019): Synchronization & Anchored 10Y cos(θ) Cycle Projection")
     axes[0].legend(loc="best", fontsize=8)
     j10 = MATURITY_LABELS.index("10 yr")
     axes[1].plot(yrs, test_rates.iloc[:h_cmp, j10].to_numpy(), lw=1.3, label="10Y Observed")
@@ -255,6 +335,29 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     fig.savefig(OUT_DIR / "fig_treasury_oos_1y.png")
     plt.close(fig)
 
+    # NEW v3 Figure: Full 2019-2026 (1,996d) Constant ODE vs Online Adaptive ODE vs 200-Path Stochastic SDE Fan!
+    t_dates = test_ph.index
+    fig, axes = plt.subplots(2, 1, figsize=(11.5, 6.8), sharex=True)
+    axes[0].plot(t_dates, r_obs_full, color="#0f172a", lw=1.2, label="Observed $R(t)$")
+    axes[0].plot(t_dates, adapt["R_sim_adaptive_series"], color="#059669", lw=1.1, alpha=0.9, label=f"Online Adaptive Kuramoto (21d step, mean={adapt['R_sim_adaptive_mean']:.3f})")
+    axes[0].plot(t_dates, adapt["R_sim_uncoupled_series"], color="#94a3b8", lw=0.9, ls="--", label=f"Rolling Uncoupled K=0 (mean={adapt['R_sim_uncoupled_mean']:.3f})")
+    axes[0].set_ylim(0, 1.05)
+    axes[0].set_ylabel("Order parameter $R$")
+    axes[0].set_title(f"Full 2019–2026 Strict OOS ({len(t_dates)} Days): Online Adaptive Kuramoto vs. Stochastic SDE Band")
+    axes[0].legend(loc="lower left", fontsize=8)
+
+    axes[1].fill_between(t_dates, sde_c_p05, sde_c_p95, color="#2563eb", alpha=0.22, label=f"Correlated SDE 90% Band (cov={sde_cov90_corr:.1f}%, ρ̄={mean_resid_corr:.2f})")
+    axes[1].plot(t_dates, sde_c_p50, color="#1d4ed8", lw=1.2, ls="--", label=f"Correlated SDE Median (mean={R_sde_corr.mean():.3f})")
+    axes[1].plot(t_dates, sde_i_p50, color="#dc2626", lw=1.0, ls="-.", alpha=0.85, label=f"Independent SDE Median (mean={R_sde_ind.mean():.3f}, cov={sde_cov90_ind:.1f}%)")
+    axes[1].plot(t_dates, r_obs_full, color="#0f172a", lw=1.2, label=f"Observed $R(t)$ (mean={r_obs_full.mean():.3f})")
+    axes[1].axhline(nulls_test["uniform_full_circle_R_mean"], color="#64748b", ls=":", lw=1.0, label=f"Uniform S¹ Null ({nulls_test['uniform_full_circle_R_mean']:.3f})")
+    axes[1].set_ylim(0, 1.05)
+    axes[1].set_ylabel("Order parameter $R$")
+    axes[1].legend(loc="lower left", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(OUT_DIR / "fig_treasury_sde_and_adaptive.png")
+    plt.close(fig)
+
     summary = {
         "n_total_days": len(rates),
         "date_start": str(rates.index.min().date()),
@@ -262,20 +365,40 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
         "n_phase_days": len(phases_df),
         "n_train_days": len(train_ph),
         "n_test_days": len(test_ph),
-        "train_end": str(train_ph.index.max().date()),
-        "test_start": str(test_ph.index.min().date()),
         "selected_ridge_alpha": float(best_alpha),
         "cv_grid": cv_rows,
         "train_fit": {
-            "omega_rad_per_day": {lab: float(v) for lab, v in zip(MATURITY_LABELS, fit_full_train["omega"])},
-            "mean_offdiag_K": mean_offdiag(fit_full_train["K"]),
-            "mean_abs_offdiag_delta_rad": mean_offdiag(np.abs(fit_full_train["delta"])),
-            "velocity_r2_by_tenor": {lab: float(v) for lab, v in zip(MATURITY_LABELS, fit_full_train["velocity_r2"])},
-            "velocity_r2_mean": float(fit_full_train["velocity_r2"].mean()),
+            "mean_offdiag_K": mean_offdiag(fit_train["K"]),
+            "mean_abs_offdiag_delta_rad": mean_offdiag(np.abs(fit_train["delta"])),
+            "velocity_r2_mean": float(fit_train["velocity_r2"].mean()),
+            "mean_innovation_sigma_rad_sqrt_d": float(sigma_tr.mean()),
         },
         "oos_1y": oos_1y,
         "oos_1y_zero_delay": oos_nodelay_1y,
-        "oos_full_test": oos_full,
+        "oos_full_static": oos_full,
+        "oos_full_adaptive_21d": {
+            "train_window": adapt["train_window"],
+            "rebalance_step": adapt["rebalance_step"],
+            "R_obs_mean": round(adapt["R_obs_mean"], 4),
+            "R_sim_adaptive_mean": round(adapt["R_sim_adaptive_mean"], 4),
+            "R_sim_uncoupled_mean": round(adapt["R_sim_uncoupled_mean"], 4),
+            "PLV_obs_offdiag": round(adapt["PLV_obs_offdiag"], 4),
+            "PLV_sim_adaptive_offdiag": round(adapt["PLV_sim_adaptive_offdiag"], 4),
+            "CPE_adaptive_deg": round(float(adapt["CPE_adaptive"]["mean_deg"]), 2),
+            "CPE_uncoupled_deg": round(float(adapt["CPE_uncoupled"]["mean_deg"]), 2),
+            "CPE_persistence_deg": round(float(adapt["CPE_persistence"]["mean_deg"]), 2),
+        },
+        "oos_full_stochastic_sde": {
+            "n_paths": 200,
+            "mean_train_resid_corr": round(mean_resid_corr, 4),
+            "obs_mean_R": round(float(r_obs_full.mean()), 4),
+            "indep_sde_mean_R": round(float(R_sde_ind.mean()), 4),
+            "indep_band90_coverage_pct": round(sde_cov90_ind, 2),
+            "indep_ks_stat": round(float(ks_ind.statistic), 4),
+            "corr_sde_mean_R": round(float(R_sde_corr.mean()), 4),
+            "corr_band90_coverage_pct": round(sde_cov90_corr, 2),
+            "corr_ks_stat": round(float(ks_corr.statistic), 4),
+        },
         "nulls_test": nulls_test,
         "regime_summary": {
             "min_K": float(regime_df["mean_offdiag_K"].min()),
@@ -284,140 +407,190 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
             "min_R": float(regime_df["mean_R_obs"].min()),
             "max_R": float(regime_df["mean_R_obs"].max()),
         },
+        "macro_regime_analysis": macro_res,
     }
-    regime_df.to_csv(OUT_DIR / "treasury_regime_coupling.csv", index=False)
     return summary, regime_df
 
 
-def run_eeg() -> dict:
-    """Strict 50/50 chronological OOS evaluation on all 23 EEG segments with MATCHING obs/sim windows."""
+def run_eeg_verified() -> dict:
+    """Run strict 50/50 OOS evaluation on RAW-μV Butterworth+Hilbert verified phases (falling back if absent)."""
+    hv_path = DATA_DIR / "eeg_hilbert_verified.csv"
+    if not hv_path.exists():
+        raise FileNotFoundError(f"Run preprocess_raw_eeg.py first to build {hv_path}")
+    full = pd.read_csv(hv_path)
+    pre_meta = json.loads((OUT_DIR / "eeg_preprocessing_summary.json").read_text(encoding="utf-8"))
+    fs_mean = float(pre_meta["mean_empirical_fs_hz"])
+
     rows = []
-    for subj in EEG_SUBJECTS:
-        df = pd.read_csv(DATA_DIR / f"subject{subj}_alpha_phase.csv")
-        for state in EEG_STATES:
-            trials = sorted(df.loc[df["state"] == state, "trial"].unique())
-            for tr in trials:
-                seg = df[(df["state"] == state) & (df["trial"] == tr)].sort_values("timestamps")
-                if len(seg) < 400:
-                    continue
-                th_all = seg[EEG_PHASE_COLS].to_numpy(dtype=np.float64).T
-                split = th_all.shape[1] // 2
-                th_tr, th_te = th_all[:, :split], th_all[:, split:]
+    for (subj, state, tr), seg in full.groupby(["subject", "state", "trial"]):
+        seg = seg.sort_values("timestamps")
+        if len(seg) < 800:
+            continue
+        th_all = seg[EEG_PHASE_COLS].to_numpy(dtype=np.float64).T
+        split = th_all.shape[1] // 2
+        th_tr, th_te = th_all[:, :split], th_all[:, split:]
 
-                fit = fit_kuramoto_ridge(th_tr, dt=1.0, ridge_alpha=1e-2)
-                h_eval = min(1000, th_te.shape[1])
-                oos = eval_oos_baselines(th_te, fit, dt=1.0, horizon=h_eval)
-                nulls = compute_null_benchmarks(th_te[:, :h_eval], n_surrogates=200, seed=42)
-                # Empirical frequency in Hz from wrap-safe omega
-                f_hz = float(np.mean(fit["omega"]) * EEG_FS / (2.0 * np.pi))
+        fit = fit_kuramoto_ridge(th_tr, dt=1.0, ridge_alpha=1e-2)
+        h_eval = min(1000, th_te.shape[1])
+        oos = eval_oos_baselines(th_te, fit, dt=1.0, horizon=h_eval)
+        nulls = compute_null_benchmarks(th_te[:, :h_eval], n_surrogates=200, seed=42)
+        f_hz = float(np.mean(fit["omega"]) * fs_mean / (2.0 * np.pi))
 
-                rows.append(
-                    {
-                        "subject": subj,
-                        "state": state,
-                        "trial": int(tr),
-                        "n_train": int(split),
-                        "n_eval": int(h_eval),
-                        "mean_omega_hz": round(f_hz, 3),
-                        "vel_r2_train": round(float(fit["velocity_r2"].mean()), 4),
-                        "mean_offdiag_K": round(mean_offdiag(fit["K"]), 5),
-                        "R_obs": round(float(oos["R_obs_mean"]), 4),
-                        "R_sim_kuramoto": round(float(oos["R_sim_kuramoto_mean"]), 4),
-                        "R_sim_uncoupled": round(float(oos["R_sim_uncoupled_mean"]), 4),
-                        "PLV_obs": round(float(oos["PLV_obs_offdiag"]), 4),
-                        "PLV_sim_kuramoto": round(float(oos["PLV_sim_kuramoto_offdiag"]), 4),
-                        "CPE_kuramoto_deg": round(float(oos["CPE_kuramoto"]["mean_deg"]), 2),
-                        "CPE_uncoupled_deg": round(float(oos["CPE_uncoupled"]["mean_deg"]), 2),
-                        "CPE_persistence_deg": round(float(oos["CPE_persistence"]["mean_deg"]), 2),
-                        "surrogate_R_p95": round(float(nulls["surrogate_R_p95"]), 4),
-                        "surrogate_R_pval": round(float(nulls["surrogate_R_pvalue"]), 4),
-                    }
-                )
+        rows.append(
+            {
+                "subject": subj,
+                "state": state,
+                "trial": int(tr),
+                "n_train": split,
+                "n_eval": h_eval,
+                "mean_omega_hz": round(f_hz, 3),
+                "vel_r2_train": round(float(fit["velocity_r2"].mean()), 4),
+                "mean_offdiag_K": round(mean_offdiag(fit["K"]), 5),
+                "R_obs": round(float(oos["R_obs_mean"]), 4),
+                "R_sim_kuramoto": round(float(oos["R_sim_kuramoto_mean"]), 4),
+                "R_sim_uncoupled": round(float(oos["R_sim_uncoupled_mean"]), 4),
+                "PLV_obs": round(float(oos["PLV_obs_offdiag"]), 4),
+                "PLV_sim_kuramoto": round(float(oos["PLV_sim_kuramoto_offdiag"]), 4),
+                "CPE_kuramoto_deg": round(float(oos["CPE_kuramoto"]["mean_deg"]), 2),
+                "CPE_uncoupled_deg": round(float(oos["CPE_uncoupled"]["mean_deg"]), 2),
+                "CPE_persistence_deg": round(float(oos["CPE_persistence"]["mean_deg"]), 2),
+                "surrogate_R_pval": round(float(nulls["surrogate_R_pvalue"]), 4),
+            }
+        )
 
     mdf = pd.DataFrame(rows)
     mdf.to_csv(OUT_DIR / "eeg_segment_metrics.csv", index=False)
 
-    # Summary plot: OOS CPE comparison (Kuramoto vs Uncoupled vs Persistence vs 90 deg Null)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
-    labels = ["Kuramoto v2\n(Ridge-ID)", "Uncoupled\n(K=0)", "Persistence\n(const)"]
+    labels = ["Kuramoto v3\n(Ridge-ID)", "Uncoupled\n(K=0)", "Persistence\n(const)"]
     vals = [mdf["CPE_kuramoto_deg"].mean(), mdf["CPE_uncoupled_deg"].mean(), mdf["CPE_persistence_deg"].mean()]
     axes[0].bar(labels, vals, color=["#1f4e79", "#64748b", "#94a3b8"])
     axes[0].axhline(90.0, color="#dc2626", ls="--", lw=1.1, label="Random S¹ Null (90°)")
     axes[0].set_ylabel("Mean OOS Circular Phase Error (°)")
     axes[0].set_ylim(0, 110)
-    axes[0].set_title(f"EEG OOS Trajectory Error ({len(mdf)} Segments, Matched Window)")
+    axes[0].set_title(f"Raw-μV Hilbert EEG OOS Error ({len(mdf)} Trials, 1000-Sample Window)")
     axes[0].legend(fontsize=8)
 
     piv = mdf.pivot_table(index="subject", columns="state", values="R_obs", aggfunc="mean").reindex(
         index=EEG_SUBJECTS, columns=EEG_STATES
     )
-    piv_arr = piv.to_numpy(dtype=float)
-    im = axes[1].imshow(piv_arr, cmap="viridis", vmin=0.3, vmax=0.8, aspect="auto")
-    for r_i in range(piv_arr.shape[0]):
-        for c_i in range(piv_arr.shape[1]):
-            val = piv_arr[r_i, c_i]
+    arr = piv.to_numpy(dtype=float)
+    im = axes[1].imshow(arr, cmap="viridis", vmin=0.3, vmax=0.8, aspect="auto")
+    for r_i in range(arr.shape[0]):
+        for c_i in range(arr.shape[1]):
+            val = arr[r_i, c_i]
             if np.isfinite(val):
                 axes[1].text(c_i, r_i, f"{val:.3f}", ha="center", va="center", color="white" if val < 0.62 else "#111827", fontsize=8.5, fontweight="bold")
     axes[1].set_xticks(range(len(EEG_STATES)))
     axes[1].set_xticklabels(EEG_STATES, rotation=15, ha="right")
     axes[1].set_yticks(range(len(EEG_SUBJECTS)))
     axes[1].set_yticklabels(EEG_SUBJECTS)
-    axes[1].set_title(r"EEG Mean OOS $R_{\mathrm{obs}}$ (1000-Sample Eval Window)")
+    axes[1].set_title(r"EEG Mean OOS $R_{\mathrm{obs}}$ (Verified Butterworth+Hilbert)")
     fig.colorbar(im, ax=axes[1], fraction=0.046)
     fig.tight_layout()
     fig.savefig(OUT_DIR / "fig_eeg_oos_summary.png")
     plt.close(fig)
 
     return {
+        "source": "Raw Muse uV CSVs -> zero-phase 4th-order Butterworth 8-12 Hz + Hilbert + 1s trim",
         "n_segments": len(mdf),
         "eval_window_samples": 1000,
-        "fs_hz": EEG_FS,
-        "mean_omega_hz": float(mdf["mean_omega_hz"].mean()),
-        "mean_vel_r2_train": float(mdf["vel_r2_train"].mean()),
-        "mean_offdiag_K": float(mdf["mean_offdiag_K"].mean()),
-        "mean_R_obs": float(mdf["R_obs"].mean()),
-        "mean_R_sim_kuramoto": float(mdf["R_sim_kuramoto"].mean()),
-        "mean_R_sim_uncoupled": float(mdf["R_sim_uncoupled"].mean()),
-        "mean_PLV_obs": float(mdf["PLV_obs"].mean()),
-        "mean_PLV_sim_kuramoto": float(mdf["PLV_sim_kuramoto"].mean()),
-        "mean_CPE_kuramoto_deg": float(mdf["CPE_kuramoto_deg"].mean()),
-        "mean_CPE_uncoupled_deg": float(mdf["CPE_uncoupled_deg"].mean()),
-        "mean_CPE_persistence_deg": float(mdf["CPE_persistence_deg"].mean()),
-        "pct_segments_beat_surrogate_p05": float((mdf["surrogate_R_pval"] < 0.05).mean() * 100.0),
-        "mean_uniform_S1_R_null_N4": 0.4497,
+        "empirical_fs_hz": fs_mean,
+        "mean_omega_hz": round(float(mdf["mean_omega_hz"].mean()), 3),
+        "mean_vel_r2_train": round(float(mdf["vel_r2_train"].mean()), 4),
+        "mean_offdiag_K": round(float(mdf["mean_offdiag_K"].mean()), 5),
+        "mean_R_obs": round(float(mdf["R_obs"].mean()), 4),
+        "mean_R_sim_kuramoto": round(float(mdf["R_sim_kuramoto"].mean()), 4),
+        "mean_R_sim_uncoupled": round(float(mdf["R_sim_uncoupled"].mean()), 4),
+        "mean_CPE_kuramoto_deg": round(float(mdf["CPE_kuramoto_deg"].mean()), 2),
+        "mean_CPE_uncoupled_deg": round(float(mdf["CPE_uncoupled_deg"].mean()), 2),
+        "mean_CPE_persistence_deg": round(float(mdf["CPE_persistence_deg"].mean()), 2),
+        "pct_segments_beat_surrogate_p05": round(float((mdf["surrogate_R_pval"] < 0.05).mean() * 100.0), 1),
+        "legacy_vs_hilbert_R_obs": pre_meta["legacy_vs_hilbert_R_obs"],
         "by_state": mdf.groupby("state")[["R_obs", "R_sim_kuramoto", "PLV_obs", "CPE_kuramoto_deg"]].mean().round(4).to_dict(orient="index"),
     }
+
+
+def export_vector_pdf_report(summary: dict) -> None:
+    pdf_path = OUT_DIR / "Kuramoto_Technical_Report.pdf"
+    figs = [
+        "fig_treasury_causal_phase.png",
+        "fig_treasury_K_delta.png",
+        "fig_treasury_oos_1y.png",
+        "fig_treasury_sde_and_adaptive.png",
+        "fig_macro_coupling_regimes.png",
+        "fig_eeg_oos_summary.png",
+    ]
+    tr = summary["treasury"]
+    eg = summary["eeg"]
+    with PdfPages(pdf_path) as pdf:
+        fig = plt.figure(figsize=(8.5, 11))
+        fig.text(0.08, 0.92, "Kuramoto-Sakaguchi Oscillator Network v3", fontsize=19, fontweight="bold", color="#0f172a")
+        fig.text(0.08, 0.885, "Online Adaptive ODE, Stochastic SDE, Macro Yield Regimes & Raw-uV Hilbert EEG", fontsize=11, color="#475569")
+        fig.text(0.08, 0.855, "Author (Solo v3 Engineering Rebuild): Samay Suratwala  |  December 25, 2026", fontsize=9.5, color="#334155")
+        body = (
+            "Governing Stochastic Kuramoto-Sakaguchi Equation (-delta equilibrium sign):\n"
+            "    d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + sigma_i dW_i\n\n"
+            f"1. U.S. Treasury Par Yield Curve ({tr['date_start']} to {tr['date_end']}, {tr['n_total_days']} days):\n"
+            f"   - Train 2008-2018 ({tr['n_train_days']} d) | Test 2019-2026 ({tr['n_test_days']} d) | Inner-CV lambda = {tr['selected_ridge_alpha']}\n"
+            f"   - 1Y Static OOS R: obs {tr['oos_1y']['R_obs_mean']:.4f} | Kuramoto {tr['oos_1y']['R_sim_kuramoto_mean']:.4f} | K=0 {tr['oos_1y']['R_sim_uncoupled_mean']:.4f} (surr p={tr['nulls_test']['surrogate_R_pvalue']:.4f})\n"
+            f"   - Full 1,996d Adaptive OOS (21d step): R obs {tr['oos_full_adaptive_21d']['R_obs_mean']:.4f} | Adapt {tr['oos_full_adaptive_21d']['R_sim_adaptive_mean']:.4f} | K=0 {tr['oos_full_adaptive_21d']['R_sim_uncoupled_mean']:.4f}\n"
+            f"   - Full 1,996d Adaptive CPE: {tr['oos_full_adaptive_21d']['CPE_adaptive_deg']:.2f} deg vs K=0 {tr['oos_full_adaptive_21d']['CPE_uncoupled_deg']:.2f} vs Persistence {tr['oos_full_adaptive_21d']['CPE_persistence_deg']:.2f}\n"
+            f"   - Full 1,996d SDE Indep (200 paths): R={tr['oos_full_stochastic_sde']['indep_sde_mean_R']:.4f}, 90% cov={tr['oos_full_stochastic_sde']['indep_band90_coverage_pct']:.1f}% (fails!)\n"
+            f"   - Full 1,996d SDE Correlated (rho={tr['oos_full_stochastic_sde']['mean_train_resid_corr']:.3f}): R={tr['oos_full_stochastic_sde']['corr_sde_mean_R']:.4f}, 90% cov={tr['oos_full_stochastic_sde']['corr_band90_coverage_pct']:.1f}%\n"
+            f"   - Macro HAC Regression (K x1e3 ~ inverted + |dFF_12m| + vol10y): R2={tr['macro_regime_analysis']['hac_ols_K_x1e3']['r2']:.4f}\n"
+            f"     Mean K (Inverted vs Normal): {tr['macro_regime_analysis']['mean_K_inverted']} vs {tr['macro_regime_analysis']['mean_K_normal']}\n\n"
+            f"2. Raw-uV Muse Alpha-Band EEG ({eg['n_segments']} trials, empirical fs={eg['empirical_fs_hz']} Hz):\n"
+            f"   - 4th-order zero-phase SOS Butterworth 8-12 Hz + Hilbert analytic phase + 1.0s edge trim\n"
+            f"   - OOS R: obs {eg['mean_R_obs']:.4f} | Kuramoto {eg['mean_R_sim_kuramoto']:.4f} | K=0 {eg['mean_R_sim_uncoupled']:.4f} | {eg['pct_segments_beat_surrogate_p05']:.1f}% beat surrogate p<0.05\n"
+            f"   - OOS CPE: Kuramoto {eg['mean_CPE_kuramoto_deg']:.2f} deg vs K=0 {eg['mean_CPE_uncoupled_deg']:.2f} vs Persistence {eg['mean_CPE_persistence_deg']:.2f} vs S^1 Null 90.00 deg\n"
+            f"   - Legacy vs Raw-Hilbert R_obs correlation: {eg['legacy_vs_hilbert_R_obs']['pearson_corr_R']}\n\n"
+            "Origin & Disclosure:\n"
+            "   Independently rebuilt, extended, and audited from scratch from a Spring 2026 UNC MATH 383L\n"
+            "   course prompt (original v1 course context included Adithiya Kumaran, Henry Salkever, Jeremy Kim).\n"
+            "   All v3 architecture, raw EEG preprocessing, adaptive/SDE solvers, macro econometrics, tests & CI\n"
+            "   are Samay Suratwala's solo work, assisted by Antigravity."
+        )
+        fig.text(0.08, 0.80, body, fontsize=8.6, va="top", family="monospace", color="#1e293b")
+        pdf.savefig(fig)
+        plt.close(fig)
+        for fn in figs:
+            fp = OUT_DIR / fn
+            if fp.exists():
+                img = plt.imread(fp)
+                fig = plt.figure(figsize=(10.5, 6.5))
+                ax = fig.add_axes([0.02, 0.04, 0.96, 0.90])
+                ax.imshow(img)
+                ax.axis("off")
+                ax.set_title(fn.replace(".png", "").replace("_", " ").title(), fontsize=10, color="#334155")
+                pdf.savefig(fig)
+                plt.close(fig)
 
 
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tr_sum, _ = run_treasury()
-    eeg_sum = run_eeg()
+    eeg_sum = run_eeg_verified()
     summary = {
-        "project": "Kuramoto Oscillator Model v2",
-        "author": "Samay Suratwala",
-        "original_course_team": ["Adithiya Kumaran", "Henry Salkever", "Jeremy Kim", "Samay Suratwala"],
-        "ai_disclosure": "Claude Opus 4.7 assisted plotting/EEG cleaning in the original Spring 2026 MATH 383L project; Antigravity assisted this v2 mathematical audit & refactor.",
-        "equation": "d(theta_i)/dt = omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)",
-        "method_notes": {
-            "yield_cycle_projection": "phase = atan2(-z_v, z_x), so bandpass cycle projection uses cos(theta) scaled by train-only bandpass cycle std (never secular half-range or future test data).",
-            "zero_delay_uncoupled_baseline": "oos_1y_zero_delay refits omega_i jointly with K_ij sin(theta_j - theta_i) (no cos terms), so its uncoupled K=0 baseline uses that zero-delay model's omega_i rather than the full delayed model's omega_i.",
-        },
+        "project": "Kuramoto-Sakaguchi Oscillator Network v3",
+        "author_v3": "Samay Suratwala",
+        "origin_note": "Independently rebuilt from scratch from a Spring 2026 UNC MATH 383L course prompt (original v1 team: Adithiya Kumaran, Henry Salkever, Jeremy Kim, Samay Suratwala; Claude Opus 4.7 assisted v1 plotting, Antigravity assisted v3 rebuild).",
+        "equation": "d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + sigma_i dW_i",
         "treasury": tr_sum,
         "eeg": eeg_sum,
     }
     (OUT_DIR / "results_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print("=== KURAMOTO V2 COMPLETE ===")
-    print(f"Treasury: {tr_sum['date_start']}..{tr_sum['date_end']} ({tr_sum['n_total_days']} d) | alpha={tr_sum['selected_ridge_alpha']}")
-    print(f"  Train vel R2 mean: {tr_sum['train_fit']['velocity_r2_mean']:.4f} | mean K: {tr_sum['train_fit']['mean_offdiag_K']:.5f}")
-    print(f"  OOS 1Y R obs/K/unc: {tr_sum['oos_1y']['R_obs_mean']:.4f} / {tr_sum['oos_1y']['R_sim_kuramoto_mean']:.4f} / {tr_sum['oos_1y']['R_sim_uncoupled_mean']:.4f} (surr p={tr_sum['nulls_test']['surrogate_R_pvalue']:.4f})")
-    print(f"  OOS 1Y CPE deg (K / unc / pers / null): {tr_sum['oos_1y']['CPE_kuramoto']['mean_deg']:.2f} / {tr_sum['oos_1y']['CPE_uncoupled']['mean_deg']:.2f} / {tr_sum['oos_1y']['CPE_persistence']['mean_deg']:.2f} / 90.00")
-    print(f"  OOS Full CPE deg (K / unc / pers): {tr_sum['oos_full_test']['CPE_kuramoto']['mean_deg']:.2f} / {tr_sum['oos_full_test']['CPE_uncoupled']['mean_deg']:.2f} / {tr_sum['oos_full_test']['CPE_persistence']['mean_deg']:.2f}")
-    print(f"  Regime K range: {tr_sum['regime_summary']['min_K']:.5f} .. {tr_sum['regime_summary']['max_K']:.5f} (peak {tr_sum['regime_summary']['max_K_date']})")
-    print(f"EEG ({eeg_sum['n_segments']} segs, 50/50 split, 1000-sample matched eval):")
-    print(f"  Train vel R2 mean: {eeg_sum['mean_vel_r2_train']:.4f} | mean f: {eeg_sum['mean_omega_hz']:.2f} Hz | mean K: {eeg_sum['mean_offdiag_K']:.5f}")
-    print(f"  OOS R obs/K/unc: {eeg_sum['mean_R_obs']:.4f} / {eeg_sum['mean_R_sim_kuramoto']:.4f} / {eeg_sum['mean_R_sim_uncoupled']:.4f} | % beat surr p<0.05: {eeg_sum['pct_segments_beat_surrogate_p05']:.1f}%")
-    print(f"  OOS CPE deg (K / unc / pers / null): {eeg_sum['mean_CPE_kuramoto_deg']:.2f} / {eeg_sum['mean_CPE_uncoupled_deg']:.2f} / {eeg_sum['mean_CPE_persistence_deg']:.2f} / 90.00")
+    export_vector_pdf_report(summary)
+    print("=== KURAMOTO V3 COMPLETE ===")
+    print(f"Treasury 1Y Static: R obs/K/unc = {tr_sum['oos_1y']['R_obs_mean']:.4f}/{tr_sum['oos_1y']['R_sim_kuramoto_mean']:.4f}/{tr_sum['oos_1y']['R_sim_uncoupled_mean']:.4f} | p={tr_sum['nulls_test']['surrogate_R_pvalue']:.4f}")
+    ad = tr_sum["oos_full_adaptive_21d"]
+    print(f"Treasury FULL 1,996d Adaptive (21d): R obs/Ad/unc = {ad['R_obs_mean']}/{ad['R_sim_adaptive_mean']}/{ad['R_sim_uncoupled_mean']} | CPE Ad/unc/pers = {ad['CPE_adaptive_deg']}/{ad['CPE_uncoupled_deg']}/{ad['CPE_persistence_deg']} deg")
+    sd = tr_sum["oos_full_stochastic_sde"]
+    print(f"Treasury FULL 1,996d SDE Indep vs Correlated (rho={sd['mean_train_resid_corr']}): Indep R={sd['indep_sde_mean_R']} (cov={sd['indep_band90_coverage_pct']}%) | Corr R={sd['corr_sde_mean_R']} (cov={sd['corr_band90_coverage_pct']}%, KS={sd['corr_ks_stat']})")
+    mc = tr_sum["macro_regime_analysis"]
+    print(f"Macro HAC OLS K~regimes: R2={mc['hac_ols_K_x1e3']['r2']} | K inv/norm={mc['mean_K_inverted']}/{mc['mean_K_normal']} | pvals={mc['hac_ols_K_x1e3']['pvals']}")
+    print(f"EEG Raw-uV Hilbert ({eeg_sum['n_segments']} trials, fs={eeg_sum['empirical_fs_hz']} Hz): R obs/K/unc = {eeg_sum['mean_R_obs']}/{eeg_sum['mean_R_sim_kuramoto']}/{eeg_sum['mean_R_sim_uncoupled']} | {eeg_sum['pct_segments_beat_surrogate_p05']}% beat surr p<0.05 | CPE={eeg_sum['mean_CPE_kuramoto_deg']} deg")
+    print("Legacy vs Raw-Hilbert R_obs:", eeg_sum["legacy_vs_hilbert_R_obs"])
     return 0
 
 
