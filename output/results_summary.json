@@ -1,0 +1,326 @@
+{
+  "project": "Kuramoto Oscillator Model v2",
+  "author": "Samay Suratwala",
+  "original_course_team": [
+    "Adithiya Kumaran",
+    "Henry Salkever",
+    "Jeremy Kim",
+    "Samay Suratwala"
+  ],
+  "ai_disclosure": "Claude Opus 4.7 assisted plotting/EEG cleaning in the original Spring 2026 MATH 383L project; Antigravity assisted this v2 mathematical audit & refactor.",
+  "equation": "d(theta_i)/dt = omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)",
+  "method_notes": {
+    "yield_cycle_projection": "phase = atan2(-z_v, z_x), so bandpass cycle projection uses cos(theta) scaled by train-only bandpass cycle std (never secular half-range or future test data).",
+    "zero_delay_uncoupled_baseline": "oos_1y_zero_delay refits omega_i jointly with K_ij sin(theta_j - theta_i) (no cos terms), so its uncoupled K=0 baseline uses that zero-delay model's omega_i rather than the full delayed model's omega_i."
+  },
+  "treasury": {
+    "n_total_days": 4745,
+    "date_start": "2008-01-02",
+    "date_end": "2026-12-24",
+    "n_phase_days": 4619,
+    "n_train_days": 2623,
+    "n_test_days": 1996,
+    "train_end": "2018-12-31",
+    "test_start": "2019-01-02",
+    "selected_ridge_alpha": 1.0,
+    "cv_grid": [
+      {
+        "ridge_alpha": 0.0001,
+        "val_1y_cpe_deg": 71.744,
+        "mean_K": 0.04172
+      },
+      {
+        "ridge_alpha": 0.001,
+        "val_1y_cpe_deg": 73.482,
+        "mean_K": 0.03916
+      },
+      {
+        "ridge_alpha": 0.01,
+        "val_1y_cpe_deg": 68.495,
+        "mean_K": 0.0258
+      },
+      {
+        "ridge_alpha": 0.05,
+        "val_1y_cpe_deg": 81.038,
+        "mean_K": 0.01278
+      },
+      {
+        "ridge_alpha": 0.2,
+        "val_1y_cpe_deg": 67.249,
+        "mean_K": 0.00622
+      },
+      {
+        "ridge_alpha": 1.0,
+        "val_1y_cpe_deg": 61.06,
+        "mean_K": 0.00236
+      },
+      {
+        "ridge_alpha": 5.0,
+        "val_1y_cpe_deg": 68.463,
+        "mean_K": 0.00067
+      }
+    ],
+    "train_fit": {
+      "omega_rad_per_day": {
+        "3 mo": 0.03527291406872195,
+        "6 mo": 0.02138412690694787,
+        "1 yr": 0.027457728598823467,
+        "2 yr": 0.03437926172959516,
+        "3 yr": 0.038545429707356575,
+        "5 yr": 0.014298635820226913,
+        "7 yr": 0.01483032715585761,
+        "10 yr": 0.0071683755365774746,
+        "20 yr": 0.026972140058051652,
+        "30 yr": 0.02543486795832915
+      },
+      "mean_offdiag_K": 0.0016331406627101614,
+      "mean_abs_offdiag_delta_rad": 1.4668477780767717,
+      "velocity_r2_by_tenor": {
+        "3 mo": 0.00468473132352909,
+        "6 mo": 0.004381705709283423,
+        "1 yr": 0.004582512996184951,
+        "2 yr": 0.003223637663134604,
+        "3 yr": 0.004996938176852539,
+        "5 yr": 0.010468599681919932,
+        "7 yr": 0.008130789396865401,
+        "10 yr": 0.007790481759256784,
+        "20 yr": 0.0024797007907401136,
+        "30 yr": 0.004103508250022925
+      },
+      "velocity_r2_mean": 0.0054842605747789765
+    },
+    "oos_1y": {
+      "window_samples": 252,
+      "R_obs_mean": 0.9267130163908824,
+      "R_obs_std": 0.08520005306589942,
+      "R_sim_kuramoto_mean": 0.9326198225283012,
+      "R_sim_uncoupled_mean": 0.500510467772662,
+      "PLV_obs_offdiag": 0.9115150460809857,
+      "PLV_sim_kuramoto_offdiag": 0.9471117548414081,
+      "PLV_sim_uncoupled_offdiag": 0.6285756283253987,
+      "CPE_kuramoto": {
+        "mean_rad": 1.7620900557768024,
+        "mean_deg": 100.9603233179826,
+        "per_osc_deg": [
+          87.23429624033604,
+          107.00976319662726,
+          103.7919444360716,
+          107.6383059236959,
+          108.1704599291587,
+          96.24717413053388,
+          106.96893332960988,
+          91.84021745856894,
+          107.97100916766051,
+          92.73112936756311
+        ]
+      },
+      "CPE_uncoupled": {
+        "mean_rad": 1.3310710088812119,
+        "mean_deg": 76.26475104111395,
+        "per_osc_deg": [
+          71.99026119676569,
+          102.04322289141078,
+          101.65119478282833,
+          84.83775577503467,
+          65.45931922176013,
+          40.09874987170772,
+          44.87457062837117,
+          37.44911121059006,
+          108.95022110492846,
+          105.29310372774253
+        ]
+      },
+      "CPE_persistence": {
+        "mean_rad": 1.076648035768386,
+        "mean_deg": 61.68738847057862,
+        "per_osc_deg": [
+          36.95085524647269,
+          43.07292232249832,
+          51.61499562772662,
+          70.97461429107788,
+          72.88972825338475,
+          70.26386361282701,
+          68.43627323497434,
+          66.56617997110709,
+          66.3130050497451,
+          69.79144709597239
+        ]
+      }
+    },
+    "oos_1y_zero_delay": {
+      "window_samples": 252,
+      "R_obs_mean": 0.9267130163908824,
+      "R_obs_std": 0.08520005306589942,
+      "R_sim_kuramoto_mean": 0.9082907272724218,
+      "R_sim_uncoupled_mean": 0.840706558949697,
+      "PLV_obs_offdiag": 0.9115150460809857,
+      "PLV_sim_kuramoto_offdiag": 0.9506652003758551,
+      "PLV_sim_uncoupled_offdiag": 0.9027255557092081,
+      "CPE_kuramoto": {
+        "mean_rad": 1.6887137192396042,
+        "mean_deg": 96.75616891826957,
+        "per_osc_deg": [
+          87.97196463035925,
+          103.02754570476726,
+          105.51734506060401,
+          104.84629602989352,
+          107.03358120102638,
+          91.07118037180828,
+          92.46741454697563,
+          80.64176968971749,
+          100.76317951172763,
+          94.22141243581638
+        ]
+      },
+      "CPE_uncoupled": {
+        "mean_rad": 1.629200566131631,
+        "mean_deg": 93.34631641966682,
+        "per_osc_deg": [
+          86.93420678712451,
+          103.38114863675679,
+          102.65130843832164,
+          94.52673218989764,
+          95.63367716817748,
+          89.89682124888026,
+          90.98828242113206,
+          78.71779334599722,
+          101.62409107049926,
+          89.10910288988138
+        ]
+      },
+      "CPE_persistence": {
+        "mean_rad": 1.076648035768386,
+        "mean_deg": 61.68738847057862,
+        "per_osc_deg": [
+          36.95085524647269,
+          43.07292232249832,
+          51.61499562772662,
+          70.97461429107788,
+          72.88972825338475,
+          70.26386361282701,
+          68.43627323497434,
+          66.56617997110709,
+          66.3130050497451,
+          69.79144709597239
+        ]
+      }
+    },
+    "oos_full_test": {
+      "window_samples": 1996,
+      "R_obs_mean": 0.8345944718885763,
+      "R_obs_std": 0.20078298489531235,
+      "R_sim_kuramoto_mean": 0.43528531491738065,
+      "R_sim_uncoupled_mean": 0.3256421432788451,
+      "PLV_obs_offdiag": 0.7324408933812396,
+      "PLV_sim_kuramoto_offdiag": 0.2497120629784038,
+      "PLV_sim_uncoupled_offdiag": 0.14403615242632314,
+      "CPE_kuramoto": {
+        "mean_rad": 1.6382852453053494,
+        "mean_deg": 93.86683019455128,
+        "per_osc_deg": [
+          96.13608502674126,
+          86.51521420335902,
+          102.04821120109828,
+          105.93724385649455,
+          96.87972855676163,
+          99.0299653576106,
+          73.14124563704542,
+          100.01608911551898,
+          84.9392098623438,
+          94.02530912853925
+        ]
+      },
+      "CPE_uncoupled": {
+        "mean_rad": 1.6064307080032942,
+        "mean_deg": 92.04169964880148,
+        "per_osc_deg": [
+          87.6011764807399,
+          84.86760751851811,
+          100.42464179321838,
+          96.20748969471869,
+          96.18733384264944,
+          96.3166213555572,
+          91.32861687171265,
+          81.91380383399276,
+          96.89593022027375,
+          88.67377487663379
+        ]
+      },
+      "CPE_persistence": {
+        "mean_rad": 1.6571887229952067,
+        "mean_deg": 94.94991968429981,
+        "per_osc_deg": [
+          93.71135861841702,
+          93.97904284425417,
+          96.34097568991496,
+          96.49283150887993,
+          98.73639461823042,
+          96.31481531946669,
+          95.224093412715,
+          93.48729207406693,
+          92.76508082841397,
+          92.44731192863934
+        ]
+      }
+    },
+    "nulls_test": {
+      "uniform_full_circle_R_mean": 0.2809655757824038,
+      "uniform_full_circle_R_std": 0.1426747109067481,
+      "uniform_full_circle_CPE_deg": 90.0,
+      "surrogate_R_mean": 0.2846160474843825,
+      "surrogate_R_std": 0.03680300177882842,
+      "surrogate_R_p95": 0.3513584138755391,
+      "surrogate_R_pvalue": 0.001996007984031936,
+      "surrogate_PLV_mean": 0.2023365191517612,
+      "surrogate_PLV_std": 0.017343943777485687,
+      "surrogate_PLV_p95": 0.22977418076459194,
+      "surrogate_PLV_pvalue": 0.001996007984031936,
+      "n_surrogates": 500
+    },
+    "regime_summary": {
+      "min_K": 0.0017050959329968957,
+      "max_K": 0.006006985395165125,
+      "max_K_date": "2015-01-23",
+      "min_R": 0.5335832225347863,
+      "max_R": 0.9167088763393829
+    }
+  },
+  "eeg": {
+    "n_segments": 23,
+    "eval_window_samples": 1000,
+    "fs_hz": 250.0,
+    "mean_omega_hz": 10.001608695652175,
+    "mean_vel_r2_train": 0.009430434782608698,
+    "mean_offdiag_K": 0.004989130434782609,
+    "mean_R_obs": 0.5612999999999999,
+    "mean_R_sim_kuramoto": 0.5292521739130435,
+    "mean_R_sim_uncoupled": 0.42510434782608697,
+    "mean_PLV_obs": 0.2677086956521739,
+    "mean_PLV_sim_kuramoto": 0.43211739130434784,
+    "mean_CPE_kuramoto_deg": 87.07434782608695,
+    "mean_CPE_uncoupled_deg": 87.80391304347826,
+    "mean_CPE_persistence_deg": 90.04173913043478,
+    "pct_segments_beat_surrogate_p05": 73.91304347826086,
+    "mean_uniform_S1_R_null_N4": 0.4497,
+    "by_state": {
+      "concentrating": {
+        "R_obs": 0.5513,
+        "R_sim_kuramoto": 0.4987,
+        "PLV_obs": 0.2597,
+        "CPE_kuramoto_deg": 86.7314
+      },
+      "neutral": {
+        "R_obs": 0.5386,
+        "R_sim_kuramoto": 0.5352,
+        "PLV_obs": 0.2642,
+        "CPE_kuramoto_deg": 84.9062
+      },
+      "relaxed": {
+        "R_obs": 0.5928,
+        "R_sim_kuramoto": 0.5501,
+        "PLV_obs": 0.2782,
+        "CPE_kuramoto_deg": 89.5425
+      }
+    }
+  }
+}
