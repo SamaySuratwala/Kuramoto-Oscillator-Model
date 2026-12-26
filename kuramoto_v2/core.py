@@ -455,3 +455,99 @@ def run_adaptive_kuramoto_oos(
         "CPE_uncoupled": circular_phase_error(obs, sim_unc),
         "CPE_persistence": circular_phase_error(obs, sim_pers),
     }
+
+
+def estimate_robust_innovation_cholesky(
+    theta_train_nt: np.ndarray,
+    fit: dict[str, np.ndarray],
+    dt: float = 1.0,
+    mad_clip_sigma: float = 3.0,
+) -> tuple[np.ndarray, float]:
+    """MAD-winsorized correlated Brownian Cholesky L strictly on TRAIN residuals.
+
+    Clips atan2 origin-crossing velocity spikes at +/- mad_clip_sigma * (1.4826 * MAD)
+    per oscillator so rare phase-unwrap glitches do not blow up stochastic SDE diffusion.
+    """
+    th, dth = estimate_phase_velocity(theta_train_nt, dt=dt, method="central")
+    residuals = np.empty_like(dth)
+    for t_i in range(th.shape[1]):
+        residuals[:, t_i] = dth[:, t_i] - kuramoto_rhs(0.0, th[:, t_i], fit["omega"], fit["K"], fit["delta"])
+
+    clipped = np.empty_like(residuals)
+    for i in range(residuals.shape[0]):
+        med = float(np.median(residuals[i]))
+        mad = float(np.median(np.abs(residuals[i] - med)))
+        rob_sd = max(1.4826 * mad, 1e-6)
+        bound = mad_clip_sigma * rob_sd
+        clipped[i] = np.clip(residuals[i], med - bound, med + bound)
+
+    cov = np.cov(clipped) * dt
+    cov = 0.5 * (cov + cov.T) + np.eye(th.shape[0]) * 1e-10
+    corr = np.corrcoef(clipped)
+    L = np.linalg.cholesky(cov)
+    return L, mean_offdiag(corr)
+
+
+def run_adaptive_kuramoto_sde_oos(
+    all_phase_nt: np.ndarray,
+    test_start_idx: int,
+    train_window: int = 504,
+    rebalance_step: int = 21,
+    ridge_alpha: float = 1.0,
+    n_paths: int = 100,
+    dt: float = 1.0,
+    mad_clip_sigma: float = 3.0,
+    seed: int = 42,
+) -> dict[str, object]:
+    """Strictly causal rolling adaptive correlated SDE on S^1 with MAD-clipped diffusion.
+
+    Solves the static additive-SDE collapse (where atan2 origin-crossing spikes and
+    nonstationary regime drift caused 15.2% 90%-PI coverage) by re-estimating both
+    (omega, K, delta) and MAD-winsorized Cholesky L_t strictly on [idx - train_window : idx]
+    before simulating each 21-day OOS block.
+    """
+    _n, t_tot = all_phase_nt.shape
+    t_test = t_tot - test_start_idx
+    r_paths_all = np.empty((n_paths, t_test), dtype=np.float64)
+
+    pos = 0
+    for block_i, idx in enumerate(range(test_start_idx, t_tot, rebalance_step)):
+        end_i = min(idx + rebalance_step, t_tot)
+        blk = end_i - idx
+        win_start = max(0, idx - train_window)
+        train_slice = all_phase_nt[:, win_start:idx]
+        fit = fit_kuramoto_ridge(train_slice, dt=dt, ridge_alpha=ridge_alpha)
+        L_rob, _ = estimate_robust_innovation_cholesky(
+            train_slice, fit, dt=dt, mad_clip_sigma=mad_clip_sigma
+        )
+        sig_diag = np.sqrt(np.diag(L_rob @ L_rob.T))
+        th0 = all_phase_nt[:, idx]
+        r_blk = simulate_stochastic_kuramoto_sde(
+            th0,
+            fit["omega"],
+            fit["K"],
+            fit["delta"],
+            sig_diag,
+            n_steps=blk,
+            n_paths=n_paths,
+            dt=dt,
+            n_substeps=2,
+            seed=seed + block_i,
+            chol_L=L_rob,
+        )
+        r_paths_all[:, pos : pos + blk] = r_blk
+        pos += blk
+
+    obs_r = order_parameter(all_phase_nt[:, test_start_idx:])
+    lo_05 = np.quantile(r_paths_all, 0.05, axis=0)
+    hi_95 = np.quantile(r_paths_all, 0.95, axis=0)
+    cov_90 = float(np.mean((obs_r >= lo_05) & (obs_r <= hi_95)) * 100.0)
+    return {
+        "n_paths": int(n_paths),
+        "n_test_steps": int(t_test),
+        "mad_clip_sigma": float(mad_clip_sigma),
+        "R_obs_mean": float(obs_r.mean()),
+        "R_sde_adaptive_mean": float(r_paths_all.mean()),
+        "coverage_90_pct": round(cov_90, 2),
+        "mean_band_width": round(float(np.mean(hi_95 - lo_05)), 4),
+    }

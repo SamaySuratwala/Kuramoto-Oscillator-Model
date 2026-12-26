@@ -8,3 +8,5 @@ venv/
 .DS_Store
 Thumbs.db
 data/raw_eeg/name-concentrating-1.csv
+
+data/eeg_hilbert_verified.csv

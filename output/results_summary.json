@@ -352,5 +352,14 @@
         "CPE_kuramoto_deg": 85.205
       }
     }
+  },
+  "treasury_adaptive_robust_sde_2019_2026": {
+    "n_paths": 100,
+    "n_test_steps": 1996,
+    "mad_clip_sigma": 3.0,
+    "R_obs_mean": 0.8345944718885763,
+    "R_sde_adaptive_mean": 0.8209875348900046,
+    "coverage_90_pct": 44.64,
+    "mean_band_width": 0.0698
   }
 }

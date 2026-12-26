@@ -172,3 +172,17 @@ def test_stochastic_sde_and_adaptive_kuramoto_zero_lookahead() -> None:
     all_ph2[:, 120:] = rng.uniform(-np.pi, np.pi, size=(4, 30))
     res2 = run_adaptive_kuramoto_oos(all_ph2, test_start_idx=100, train_window=60, rebalance_step=20, ridge_alpha=1.0)
     assert np.allclose(res1["R_sim_adaptive_series"][:20], res2["R_sim_adaptive_series"][:20], atol=1e-12)
+
+
+def test_adaptive_robust_mad_sde_zero_lookahead_and_bounds() -> None:
+    from kuramoto_v2.core import run_adaptive_kuramoto_sde_oos
+
+    rng = np.random.default_rng(21)
+    t_grid = np.linspace(0, 8 * np.pi, 160)
+    ph = wrap_to_pi(np.vstack([t_grid, t_grid + 0.15, t_grid - 0.10, t_grid + 0.05]) + rng.normal(0, 0.05, size=(4, 160)))
+    # Inject a synthetic atan2 origin-crossing spike inside train window to test MAD robustness
+    ph[0, 40] = wrap_to_pi(ph[0, 40] + 2.8)
+    res = run_adaptive_kuramoto_sde_oos(ph, test_start_idx=100, train_window=60, rebalance_step=20, n_paths=40, seed=7)
+    assert 0.0 <= res["R_sde_adaptive_mean"] <= 1.0
+    assert 0.0 <= res["coverage_90_pct"] <= 100.0
+    assert res["R_sde_adaptive_mean"] > 0.65
