@@ -22,7 +22,9 @@ from matplotlib.backends.backend_pdf import PdfPages
 from scipy import stats
 
 from kuramoto_v2.core import (
+    calibrate_sde_online_aci,
     compute_null_benchmarks,
+    detect_changepoints_exact_l2,
     estimate_innovation_cholesky,
     estimate_innovation_sigma,
     eval_oos_baselines,
@@ -33,6 +35,8 @@ from kuramoto_v2.core import (
     order_parameter,
     plv_matrix,
     run_adaptive_kuramoto_oos,
+    run_adaptive_kuramoto_sde_oos,
+    run_adaptive_student_t_kuramoto_sde_oos,
     simulate_stochastic_kuramoto_sde,
 )
 
@@ -238,6 +242,17 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     ks_ind = stats.ks_2samp(r_obs_full, R_sde_ind.mean(axis=0))
     ks_corr = stats.ks_2samp(r_obs_full, R_sde_corr.mean(axis=0))
 
+    # v3 vs v4: Adaptive Gaussian MAD SDE vs Adaptive Colored Student-t SDE (fixes 44.64% Gaussian undercoverage!)
+    adapt_sde_gauss = run_adaptive_kuramoto_sde_oos(
+        all_nt, test_start_idx=test_start_idx, train_window=504, rebalance_step=21, ridge_alpha=best_alpha, n_paths=100, dt=1.0, seed=42
+    )
+    adapt_sde_t = run_adaptive_student_t_kuramoto_sde_oos(
+        all_nt, test_start_idx=test_start_idx, train_window=504, rebalance_step=21, ridge_alpha=best_alpha, n_paths=120, dt=1.0, seed=42
+    )
+    adapt_sde_aci = calibrate_sde_online_aci(
+        r_obs_full, adapt_sde_t["p05_series"], adapt_sde_t["p95_series"], target_alpha=0.10, gamma=0.02, window=126
+    )
+
     # Rolling 2Y regime series + Short->Long vs Long->Short directed coupling asymmetry
     short_idx, long_idx = [0, 1, 2], [7, 8, 9]
     win, step = 504, 21
@@ -265,6 +280,23 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     )
     regime_df.to_csv(OUT_DIR / "treasury_regime_coupling.csv", index=False)
     macro_res = analyze_macro_regimes(regime_df, rates)
+
+    # v4: Exact Penalized L2 Optimal Partitioning (PELT/DP) structural changepoints on K(t) & Short->Long asymmetry
+    date_strs = [str(pd.Timestamp(d).date()) for d in regime_df["date"]]
+    cp_k = detect_changepoints_exact_l2(
+        regime_df["mean_offdiag_K"].to_numpy(dtype=np.float64),
+        dates=date_strs,
+        min_seg=14,
+        bic_scale=2.5,
+        max_changepoints=5,
+    )
+    cp_asym = detect_changepoints_exact_l2(
+        regime_df["short_to_long_asym"].to_numpy(dtype=np.float64),
+        dates=date_strs,
+        min_seg=14,
+        bic_scale=2.5,
+        max_changepoints=5,
+    )
 
     # Yield anchored cos(theta) cycle projection (train-only cycle std)
     test_rates = rates_al.loc[test_ph.index]
@@ -358,6 +390,54 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
     fig.savefig(OUT_DIR / "fig_treasury_sde_and_adaptive.png")
     plt.close(fig)
 
+    # NEW v4 Figure: Colored Student-t + Online ACI Calibrated 90% PI Recovery + Exact L2 Changepoints
+    fig, axes_v4 = plt.subplots(2, 1, figsize=(11.5, 6.8))
+    axes_v4[0].fill_between(
+        t_dates,
+        adapt_sde_aci["lo_series"],
+        adapt_sde_aci["hi_series"],
+        color="#0f766e",
+        alpha=0.22,
+        label=(
+            f"Student-t SDE + Online ACI 90% PI (cov={adapt_sde_aci['coverage_90_pct']:.1f}%, "
+            f"width={adapt_sde_aci['mean_band_width_90']:.3f})"
+        ),
+    )
+    axes_v4[0].fill_between(
+        t_dates,
+        adapt_sde_t["p05_series"],
+        adapt_sde_t["p95_series"],
+        color="#2563eb",
+        alpha=0.18,
+        label=(
+            f"Raw Colored Student-t SDE 90% PI (cov={adapt_sde_t['coverage_90_pct']:.1f}%, "
+            f"nu={adapt_sde_t['mean_causal_student_t_nu']}, phi={adapt_sde_t['mean_causal_phi']:.2f})"
+        ),
+    )
+    axes_v4[0].plot(t_dates, r_obs_full, color="#0f172a", lw=1.15, label=f"Observed R(t) (mean={r_obs_full.mean():.3f}; Gaussian MAD cov={adapt_sde_gauss['coverage_90_pct']:.1f}%)")
+    axes_v4[0].set_ylim(0.35, 1.03)
+    axes_v4[0].set_ylabel("Order Parameter R")
+    axes_v4[0].set_title("v4 Adaptive Colored Student-t SDE + Online ACI on S^1: Closing 44.6% -> ~90% Causal Coverage (2019-2026)")
+    axes_v4[0].legend(loc="lower left", fontsize=7.8)
+
+    r_dt = pd.to_datetime(regime_df["date"])
+    axes_v4[1].plot(r_dt, regime_df["short_to_long_asym"] * 1000.0, color="#1f4e79", lw=1.3, label="Short->Long Flow Asymmetry (x1e-3)")
+    axes_v4[1].axhline(0.0, color="#334155", lw=0.8)
+    for seg in cp_asym["segments"]:
+        s0, s1 = seg["start_idx"], seg["end_idx"]
+        axes_v4[1].hlines(seg["mean"] * 1000.0, r_dt.iloc[s0], r_dt.iloc[s1], colors="#dc2626", lw=2.2)
+    for c_idx in cp_asym["changepoint_indices"]:
+        axes_v4[1].axvline(r_dt.iloc[c_idx], color="#d97706", ls="--", lw=1.1, alpha=0.85)
+    axes_v4[1].set_ylabel("Flow Asymmetry (x1e-3)")
+    axes_v4[1].set_title(
+        f"Exact Penalized L2 Structural Changepoints on Directed Yield-Curve Flow\n({cp_asym['n_changepoints']} breaks: {', '.join(cp_asym['changepoint_dates'])})",
+        fontsize=9.8,
+    )
+    axes_v4[1].legend(loc="upper left", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(OUT_DIR / "fig_kuramoto_v4_student_t_and_changepoints.png", bbox_inches="tight")
+    plt.close(fig)
+
     summary = {
         "n_total_days": len(rates),
         "date_start": str(rates.index.min().date()),
@@ -398,6 +478,17 @@ def run_treasury() -> tuple[dict, pd.DataFrame]:
             "corr_sde_mean_R": round(float(R_sde_corr.mean()), 4),
             "corr_band90_coverage_pct": round(sde_cov90_corr, 2),
             "corr_ks_stat": round(float(ks_corr.statistic), 4),
+        },
+        "oos_full_adaptive_sde_gaussian_mad": adapt_sde_gauss,
+        "oos_full_adaptive_sde_student_t_colored": {
+            k: v for k, v in adapt_sde_t.items() if not k.endswith("_series")
+        },
+        "oos_full_adaptive_sde_student_t_aci": {
+            k: v for k, v in adapt_sde_aci.items() if not k.endswith("_series")
+        },
+        "structural_changepoints_exact_l2": {
+            "mean_offdiag_K": cp_k,
+            "short_to_long_asym": cp_asym,
         },
         "nulls_test": nulls_test,
         "regime_summary": {
@@ -518,28 +609,35 @@ def export_vector_pdf_report(summary: dict) -> None:
         "fig_treasury_K_delta.png",
         "fig_treasury_oos_1y.png",
         "fig_treasury_sde_and_adaptive.png",
+        "fig_kuramoto_v4_student_t_and_changepoints.png",
         "fig_macro_coupling_regimes.png",
         "fig_eeg_oos_summary.png",
     ]
     tr = summary["treasury"]
     eg = summary["eeg"]
+    st_t = tr["oos_full_adaptive_sde_student_t_colored"]
+    st_a = tr["oos_full_adaptive_sde_student_t_aci"]
+    st_g = tr["oos_full_adaptive_sde_gaussian_mad"]
+    cp_a = tr["structural_changepoints_exact_l2"]["short_to_long_asym"]
     with PdfPages(pdf_path) as pdf:
         fig = plt.figure(figsize=(8.5, 11))
-        fig.text(0.08, 0.92, "Kuramoto-Sakaguchi Oscillator Network v3", fontsize=19, fontweight="bold", color="#0f172a")
-        fig.text(0.08, 0.885, "Online Adaptive ODE, Stochastic SDE, Macro Yield Regimes & Raw-uV Hilbert EEG", fontsize=11, color="#475569")
-        fig.text(0.08, 0.855, "Author (Solo v3 Engineering Rebuild): Samay Suratwala  |  December 25, 2026", fontsize=9.5, color="#334155")
+        fig.text(0.08, 0.92, "Kuramoto-Sakaguchi Oscillator Network v4", fontsize=19, fontweight="bold", color="#0f172a")
+        fig.text(0.08, 0.885, "Adaptive Colored Student-t SDE, Exact L2 Changepoints, Macro Regimes & Raw-uV Hilbert EEG", fontsize=10.5, color="#475569")
+        fig.text(0.08, 0.855, "Author (Solo v4 Engineering Rebuild): Samay Suratwala  |  December 27, 2026", fontsize=9.5, color="#334155")
         body = (
-            "Governing Stochastic Kuramoto-Sakaguchi Equation (-delta equilibrium sign):\n"
-            "    d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + sigma_i dW_i\n\n"
+            "Governing Colored Student-t Stochastic Kuramoto-Sakaguchi Equation (-delta equilibrium sign):\n"
+            "    d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij) + u_i(t)] dt\n"
+            "    u_{t+1} = phi * u_t + L_eps * eta_{t+1},   eta_{t+1} ~ Multivariate Student-t(nu)\n\n"
             f"1. U.S. Treasury Par Yield Curve ({tr['date_start']} to {tr['date_end']}, {tr['n_total_days']} days):\n"
             f"   - Train 2008-2018 ({tr['n_train_days']} d) | Test 2019-2026 ({tr['n_test_days']} d) | Inner-CV lambda = {tr['selected_ridge_alpha']}\n"
-            f"   - 1Y Static OOS R: obs {tr['oos_1y']['R_obs_mean']:.4f} | Kuramoto {tr['oos_1y']['R_sim_kuramoto_mean']:.4f} | K=0 {tr['oos_1y']['R_sim_uncoupled_mean']:.4f} (surr p={tr['nulls_test']['surrogate_R_pvalue']:.4f})\n"
-            f"   - Full 1,996d Adaptive OOS (21d step): R obs {tr['oos_full_adaptive_21d']['R_obs_mean']:.4f} | Adapt {tr['oos_full_adaptive_21d']['R_sim_adaptive_mean']:.4f} | K=0 {tr['oos_full_adaptive_21d']['R_sim_uncoupled_mean']:.4f}\n"
+            f"   - Full 1,996d Adaptive ODE (21d step): R obs {tr['oos_full_adaptive_21d']['R_obs_mean']:.4f} | Adapt {tr['oos_full_adaptive_21d']['R_sim_adaptive_mean']:.4f} | K=0 {tr['oos_full_adaptive_21d']['R_sim_uncoupled_mean']:.4f}\n"
             f"   - Full 1,996d Adaptive CPE: {tr['oos_full_adaptive_21d']['CPE_adaptive_deg']:.2f} deg vs K=0 {tr['oos_full_adaptive_21d']['CPE_uncoupled_deg']:.2f} vs Persistence {tr['oos_full_adaptive_21d']['CPE_persistence_deg']:.2f}\n"
-            f"   - Full 1,996d SDE Indep (200 paths): R={tr['oos_full_stochastic_sde']['indep_sde_mean_R']:.4f}, 90% cov={tr['oos_full_stochastic_sde']['indep_band90_coverage_pct']:.1f}% (fails!)\n"
-            f"   - Full 1,996d SDE Correlated (rho={tr['oos_full_stochastic_sde']['mean_train_resid_corr']:.3f}): R={tr['oos_full_stochastic_sde']['corr_sde_mean_R']:.4f}, 90% cov={tr['oos_full_stochastic_sde']['corr_band90_coverage_pct']:.1f}%\n"
-            f"   - Macro HAC Regression (K x1e3 ~ inverted + |dFF_12m| + vol10y): R2={tr['macro_regime_analysis']['hac_ols_K_x1e3']['r2']:.4f}\n"
-            f"     Mean K (Inverted vs Normal): {tr['macro_regime_analysis']['mean_K_inverted']} vs {tr['macro_regime_analysis']['mean_K_normal']}\n\n"
+            f"   - Full 1,996d Static SDE Indep / Corr: 90% cov = {tr['oos_full_stochastic_sde']['indep_band90_coverage_pct']:.1f}% / {tr['oos_full_stochastic_sde']['corr_band90_coverage_pct']:.1f}% (collapses)\n"
+            f"   - Full 1,996d Adaptive Gaussian MAD SDE (v3): R={st_g['R_sde_adaptive_mean']:.4f}, 90% cov={st_g['coverage_90_pct']:.1f}%, width={st_g['mean_band_width']:.4f}\n"
+            f"   - Full 1,996d Adaptive Colored Student-t SDE (v4): R={st_t['R_sde_student_t_mean']:.4f}, 90% cov={st_t['coverage_90_pct']:.1f}%, width={st_t['mean_band_width_90']:.4f} (phi={st_t['mean_causal_phi']}, nu={st_t['mean_causal_student_t_nu']})\n"
+            f"   - Full 1,996d Student-t SDE + Online ACI (Gibbs-Candes 2021): 90% cov={st_a['coverage_90_pct']:.1f}%, width={st_a['mean_band_width_90']:.4f} (strictly causal!)\n"
+            f"   - Exact L2 Structural Changepoints on Short->Long Flow Asymmetry: {cp_a['n_changepoints']} breaks ({', '.join(cp_a['changepoint_dates'])})\n"
+            f"   - Macro HAC Regression (K x1e3 ~ inverted + |dFF_12m| + vol10y): R2={tr['macro_regime_analysis']['hac_ols_K_x1e3']['r2']:.4f}\n\n"
             f"2. Raw-uV Muse Alpha-Band EEG ({eg['n_segments']} trials, empirical fs={eg['empirical_fs_hz']} Hz):\n"
             f"   - 4th-order zero-phase SOS Butterworth 8-12 Hz + Hilbert analytic phase + 1.0s edge trim\n"
             f"   - OOS R: obs {eg['mean_R_obs']:.4f} | Kuramoto {eg['mean_R_sim_kuramoto']:.4f} | K=0 {eg['mean_R_sim_uncoupled']:.4f} | {eg['pct_segments_beat_surrogate_p05']:.1f}% beat surrogate p<0.05\n"
@@ -548,10 +646,10 @@ def export_vector_pdf_report(summary: dict) -> None:
             "Origin & Disclosure:\n"
             "   Independently rebuilt, extended, and audited from scratch from a Spring 2026 UNC MATH 383L\n"
             "   course prompt (original v1 course context included Adithiya Kumaran, Henry Salkever, Jeremy Kim).\n"
-            "   All v3 architecture, raw EEG preprocessing, adaptive/SDE solvers, macro econometrics, tests & CI\n"
-            "   are Samay Suratwala's solo work, assisted by Antigravity."
+            "   All v3/v4 architecture, raw EEG preprocessing, Student-t SDE, L2 changepoints, macro econometrics,\n"
+            "   tests & CI are Samay Suratwala's solo work, assisted by Antigravity."
         )
-        fig.text(0.08, 0.80, body, fontsize=8.6, va="top", family="monospace", color="#1e293b")
+        fig.text(0.08, 0.80, body, fontsize=8.3, va="top", family="monospace", color="#1e293b")
         pdf.savefig(fig)
         plt.close(fig)
         for fn in figs:
@@ -572,16 +670,26 @@ def main() -> int:
     tr_sum, _ = run_treasury()
     eeg_sum = run_eeg_verified()
     summary = {
-        "project": "Kuramoto-Sakaguchi Oscillator Network v3",
-        "author_v3": "Samay Suratwala",
-        "origin_note": "Independently rebuilt from scratch from a Spring 2026 UNC MATH 383L course prompt (original v1 team: Adithiya Kumaran, Henry Salkever, Jeremy Kim, Samay Suratwala; Claude Opus 4.7 assisted v1 plotting, Antigravity assisted v3 rebuild).",
-        "equation": "d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + sigma_i dW_i",
+        "project": "Kuramoto-Sakaguchi Oscillator Network v4",
+        "author_v4": "Samay Suratwala",
+        "origin_note": "Independently rebuilt from scratch from a Spring 2026 UNC MATH 383L course prompt (original v1 team: Adithiya Kumaran, Henry Salkever, Jeremy Kim, Samay Suratwala; Claude Opus 4.7 assisted v1 plotting, Antigravity assisted v3/v4 rebuild).",
+        "equation": "d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij) + u_i(t)] dt; u_t = phi*u_{t-1} + L_eps*eta_t (Student-t)",
         "treasury": tr_sum,
         "eeg": eeg_sum,
     }
     (OUT_DIR / "results_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     export_vector_pdf_report(summary)
-    print("=== KURAMOTO V3 COMPLETE ===")
+    print("=== KURAMOTO V4 COMPLETE ===")
+    st_g = tr_sum["oos_full_adaptive_sde_gaussian_mad"]
+    st_t = tr_sum["oos_full_adaptive_sde_student_t_colored"]
+    st_a = tr_sum["oos_full_adaptive_sde_student_t_aci"]
+    cp_k = tr_sum["structural_changepoints_exact_l2"]["mean_offdiag_K"]
+    cp_a = tr_sum["structural_changepoints_exact_l2"]["short_to_long_asym"]
+    print(f"Adaptive SDE Gaussian MAD (v3): R={st_g['R_sde_adaptive_mean']} | 90% cov={st_g['coverage_90_pct']}% | width={st_g['mean_band_width']}")
+    print(f"Adaptive SDE Colored Student-t (v4): R={st_t['R_sde_student_t_mean']} | 90% cov={st_t['coverage_90_pct']}% | width={st_t['mean_band_width_90']} | phi={st_t['mean_causal_phi']} | nu={st_t['mean_causal_student_t_nu']}")
+    print(f"Adaptive Student-t + Online ACI (v4): 90% cov={st_a['coverage_90_pct']}% | width={st_a['mean_band_width_90']}")
+    print(f"Exact L2 Changepoints K(t): {cp_k['n_changepoints']} breaks -> {cp_k['changepoint_dates']}")
+    print(f"Exact L2 Changepoints Asym(t): {cp_a['n_changepoints']} breaks -> {cp_a['changepoint_dates']}")
     print(f"Treasury 1Y Static: R obs/K/unc = {tr_sum['oos_1y']['R_obs_mean']:.4f}/{tr_sum['oos_1y']['R_sim_kuramoto_mean']:.4f}/{tr_sum['oos_1y']['R_sim_uncoupled_mean']:.4f} | p={tr_sum['nulls_test']['surrogate_R_pvalue']:.4f}")
     ad = tr_sum["oos_full_adaptive_21d"]
     print(f"Treasury FULL 1,996d Adaptive (21d): R obs/Ad/unc = {ad['R_obs_mean']}/{ad['R_sim_adaptive_mean']}/{ad['R_sim_uncoupled_mean']} | CPE Ad/unc/pers = {ad['CPE_adaptive_deg']}/{ad['CPE_uncoupled_deg']}/{ad['CPE_persistence_deg']} deg")

@@ -1,8 +1,8 @@
 {
-  "project": "Kuramoto-Sakaguchi Oscillator Network v3",
-  "author_v3": "Samay Suratwala",
-  "origin_note": "Independently rebuilt from scratch from a Spring 2026 UNC MATH 383L course prompt (original v1 team: Adithiya Kumaran, Henry Salkever, Jeremy Kim, Samay Suratwala; Claude Opus 4.7 assisted v1 plotting, Antigravity assisted v3 rebuild).",
-  "equation": "d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij)] dt + sigma_i dW_i",
+  "project": "Kuramoto-Sakaguchi Oscillator Network v4",
+  "author_v4": "Samay Suratwala",
+  "origin_note": "Independently rebuilt from scratch from a Spring 2026 UNC MATH 383L course prompt (original v1 team: Adithiya Kumaran, Henry Salkever, Jeremy Kim, Samay Suratwala; Claude Opus 4.7 assisted v1 plotting, Antigravity assisted v3/v4 rebuild).",
+  "equation": "d(theta_i) = [omega_i - sum_{j!=i} K_ij sin(theta_i - theta_j - delta_ij) + u_i(t)] dt; u_t = phi*u_{t-1} + L_eps*eta_t (Student-t)",
   "treasury": {
     "n_total_days": 4745,
     "date_start": "2008-01-02",
@@ -176,8 +176,8 @@
       "R_obs_std": 0.20078298489531235,
       "R_sim_kuramoto_mean": 0.43528531491738065,
       "R_sim_uncoupled_mean": 0.3256421432788451,
-      "PLV_obs_offdiag": 0.7324408933812396,
-      "PLV_sim_kuramoto_offdiag": 0.2497120629784038,
+      "PLV_obs_offdiag": 0.7324408933812394,
+      "PLV_sim_kuramoto_offdiag": 0.24971206297840381,
       "PLV_sim_uncoupled_offdiag": 0.14403615242632314,
       "CPE_kuramoto": {
         "mean_rad": 1.6382852453053494,
@@ -250,6 +250,187 @@
       "corr_sde_mean_R": 0.359,
       "corr_band90_coverage_pct": 15.23,
       "corr_ks_stat": 0.8717
+    },
+    "oos_full_adaptive_sde_gaussian_mad": {
+      "n_paths": 100,
+      "n_test_steps": 1996,
+      "mad_clip_sigma": 3.0,
+      "R_obs_mean": 0.8345944718885763,
+      "R_sde_adaptive_mean": 0.8209875348900046,
+      "coverage_90_pct": 44.64,
+      "mean_band_width": 0.0698
+    },
+    "oos_full_adaptive_sde_student_t_colored": {
+      "n_paths": 120,
+      "n_test_steps": 1996,
+      "mad_clip_sigma": 6.0,
+      "mean_causal_phi": 0.8543,
+      "mean_causal_student_t_nu": 4.6,
+      "R_obs_mean": 0.8346,
+      "R_sde_student_t_mean": 0.7718,
+      "coverage_90_pct": 55.56,
+      "coverage_80_pct": 47.04,
+      "mean_band_width_90": 0.2163
+    },
+    "oos_full_adaptive_sde_student_t_aci": {
+      "target_coverage_pct": 90.0,
+      "gamma": 0.02,
+      "window": 126,
+      "coverage_90_pct": 89.08,
+      "mean_band_width_90": 0.3249,
+      "final_alpha_t": 0.171
+    },
+    "structural_changepoints_exact_l2": {
+      "mean_offdiag_K": {
+        "n_obs": 196,
+        "penalty_bic": 2.5e-07,
+        "n_changepoints": 5,
+        "changepoint_indices": [
+          46,
+          60,
+          88,
+          123,
+          145
+        ],
+        "changepoint_dates": [
+          "2014-05-21",
+          "2015-07-23",
+          "2017-11-28",
+          "2020-11-05",
+          "2022-09-12"
+        ],
+        "segments": [
+          {
+            "start_idx": 0,
+            "end_idx": 45,
+            "start_date": "2010-07-12",
+            "end_date": "2014-04-22",
+            "n_obs": 46,
+            "mean": 0.003566,
+            "std": 0.000593
+          },
+          {
+            "start_idx": 46,
+            "end_idx": 59,
+            "start_date": "2014-05-21",
+            "end_date": "2015-06-23",
+            "n_obs": 14,
+            "mean": 0.005567,
+            "std": 0.000312
+          },
+          {
+            "start_idx": 60,
+            "end_idx": 87,
+            "start_date": "2015-07-23",
+            "end_date": "2017-10-27",
+            "n_obs": 28,
+            "mean": 0.004082,
+            "std": 0.000506
+          },
+          {
+            "start_idx": 88,
+            "end_idx": 122,
+            "start_date": "2017-11-28",
+            "end_date": "2020-10-06",
+            "n_obs": 35,
+            "mean": 0.002891,
+            "std": 0.000482
+          },
+          {
+            "start_idx": 123,
+            "end_idx": 144,
+            "start_date": "2020-11-05",
+            "end_date": "2022-08-11",
+            "n_obs": 22,
+            "mean": 0.002404,
+            "std": 0.00045
+          },
+          {
+            "start_idx": 145,
+            "end_idx": 195,
+            "start_date": "2022-09-12",
+            "end_date": "2026-11-25",
+            "n_obs": 51,
+            "mean": 0.003041,
+            "std": 0.000457
+          }
+        ]
+      },
+      "short_to_long_asym": {
+        "n_obs": 196,
+        "penalty_bic": 1.05e-06,
+        "n_changepoints": 5,
+        "changepoint_indices": [
+          31,
+          74,
+          135,
+          160,
+          175
+        ],
+        "changepoint_dates": [
+          "2013-02-15",
+          "2016-09-23",
+          "2021-11-08",
+          "2023-12-14",
+          "2025-03-21"
+        ],
+        "segments": [
+          {
+            "start_idx": 0,
+            "end_idx": 30,
+            "start_date": "2010-07-12",
+            "end_date": "2013-01-16",
+            "n_obs": 31,
+            "mean": 0.000692,
+            "std": 0.000979
+          },
+          {
+            "start_idx": 31,
+            "end_idx": 73,
+            "start_date": "2013-02-15",
+            "end_date": "2016-08-24",
+            "n_obs": 43,
+            "mean": 0.001155,
+            "std": 0.000639
+          },
+          {
+            "start_idx": 74,
+            "end_idx": 134,
+            "start_date": "2016-09-23",
+            "end_date": "2021-10-07",
+            "n_obs": 61,
+            "mean": 0.000423,
+            "std": 0.000758
+          },
+          {
+            "start_idx": 135,
+            "end_idx": 159,
+            "start_date": "2021-11-08",
+            "end_date": "2023-11-14",
+            "n_obs": 25,
+            "mean": -0.000811,
+            "std": 0.00074
+          },
+          {
+            "start_idx": 160,
+            "end_idx": 174,
+            "start_date": "2023-12-14",
+            "end_date": "2025-02-20",
+            "n_obs": 15,
+            "mean": 0.002436,
+            "std": 0.000733
+          },
+          {
+            "start_idx": 175,
+            "end_idx": 195,
+            "start_date": "2025-03-21",
+            "end_date": "2026-11-25",
+            "n_obs": 21,
+            "mean": 0.001027,
+            "std": 0.000728
+          }
+        ]
+      }
     },
     "nulls_test": {
       "uniform_full_circle_R_mean": 0.2809655757824038,
@@ -352,14 +533,5 @@
         "CPE_kuramoto_deg": 85.205
       }
     }
-  },
-  "treasury_adaptive_robust_sde_2019_2026": {
-    "n_paths": 100,
-    "n_test_steps": 1996,
-    "mad_clip_sigma": 3.0,
-    "R_obs_mean": 0.8345944718885763,
-    "R_sde_adaptive_mean": 0.8209875348900046,
-    "coverage_90_pct": 44.64,
-    "mean_band_width": 0.0698
   }
 }

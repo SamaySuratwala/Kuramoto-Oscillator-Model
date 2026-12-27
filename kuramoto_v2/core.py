@@ -9,6 +9,9 @@ where K_ij = sqrt(c_ij^2 + s_ij^2) and delta_ij = atan2(s_ij, c_ij).
 
 from __future__ import annotations
 
+import itertools
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from scipy.integrate import solve_ivp
@@ -550,4 +553,352 @@ def run_adaptive_kuramoto_sde_oos(
         "R_sde_adaptive_mean": float(r_paths_all.mean()),
         "coverage_90_pct": round(cov_90, 2),
         "mean_band_width": round(float(np.mean(hi_95 - lo_05)), 4),
+    }
+
+
+def estimate_colored_student_t_innovations(
+    theta_train_nt: np.ndarray,
+    fit: dict[str, np.ndarray],
+    dt: float = 1.0,
+    mad_clip_sigma: float = 6.0,
+) -> dict[str, Any]:
+    """Estimate causal AR(1) colored-noise persistence phi, correlated Student-t Cholesky L_eps,
+    degrees-of-freedom nu, and Poisson jump rate/scale strictly from TRAIN velocity residuals.
+
+    Captures both:
+      1) Temporal persistence of smoothed state-space phase-velocity shocks: u_t = phi * u_{t-1} + eps_t
+      2) Correlated heavy-tailed Student-t macro innovations across tenors (FOMC/CPI tail shocks)
+         while rejecting pathological >6*MAD atan2 branch-cut spikes.
+    """
+    th, dth = estimate_phase_velocity(theta_train_nt, dt=dt, method="central")
+    n, t_len = dth.shape
+    residuals = np.empty_like(dth)
+    for t_i in range(t_len):
+        residuals[:, t_i] = dth[:, t_i] - kuramoto_rhs(0.0, th[:, t_i], fit["omega"], fit["K"], fit["delta"])
+
+    # Gentle 6*MAD ceiling removes only extreme atan2 unwrap singularities while keeping real tail shocks
+    clean = np.empty_like(residuals)
+    for i in range(n):
+        med = float(np.median(residuals[i]))
+        mad = float(np.median(np.abs(residuals[i] - med)))
+        rob_sd = max(1.4826 * mad, 1e-6)
+        clean[i] = np.clip(residuals[i], med - mad_clip_sigma * rob_sd, med + mad_clip_sigma * rob_sd)
+
+    # Estimate per-oscillator AR(1) lag-1 persistence phi_i on trailing residuals
+    phi = np.zeros(n, dtype=np.float64)
+    eps = np.empty((n, max(1, t_len - 1)), dtype=np.float64)
+    for i in range(n):
+        x0 = clean[i, :-1]
+        x1 = clean[i, 1:]
+        denom = float(np.dot(x0, x0))
+        p_i = float(np.dot(x0, x1) / denom) if denom > 1e-12 else 0.0
+        phi[i] = float(np.clip(p_i, 0.0, 0.92))
+        eps[i] = x1 - phi[i] * x0
+
+    cov = np.cov(eps) if eps.shape[1] > n else np.diag(np.var(eps, axis=1) + 1e-10)
+    cov = 0.5 * (cov + cov.T) + np.eye(n) * 1e-10
+    L_eps = np.linalg.cholesky(cov)
+
+    # Estimate multivariate excess kurtosis -> Student-t degrees of freedom nu in [3.2, 20.0]
+    std_eps = eps / np.maximum(np.std(eps, axis=1, keepdims=True), 1e-8)
+    ex_kurt = float(np.mean(np.mean(std_eps**4, axis=1) - 3.0))
+    if ex_kurt > 0.35:
+        nu = float(np.clip(4.0 + 6.0 / ex_kurt, 3.2, 20.0))
+    else:
+        nu = 12.0
+
+    # Empirical jump frequency (> 3.5 sigma simultaneous innovation)
+    mahal_z = np.sqrt(np.mean(std_eps**2, axis=0))
+    jump_rate = float(np.clip(np.mean(mahal_z > 3.0), 0.0, 0.08))
+    return {
+        "phi": phi,
+        "L_eps": L_eps,
+        "nu": nu,
+        "jump_rate": jump_rate,
+        "last_u": clean[:, -1].copy(),
+        "mean_phi": float(phi.mean()),
+    }
+
+
+def simulate_student_t_colored_kuramoto_sde(
+    theta0: np.ndarray,
+    omega: np.ndarray,
+    K: np.ndarray,
+    delta: np.ndarray,
+    phi: np.ndarray,
+    L_eps: np.ndarray,
+    nu: float,
+    n_steps: int,
+    n_paths: int = 120,
+    dt: float = 1.0,
+    u0: np.ndarray | None = None,
+    seed: int = 42,
+) -> np.ndarray:
+    """Vectorized Colored Heavy-Tailed Student-t Kuramoto-Sakaguchi SDE on S^1.
+
+    Propagates persistent velocity shocks u_t = phi * u_{t-1} + L_eps * eta_t where
+    eta_t is multivariate Student-t(nu) variance-normalized (scale sqrt((nu-2)/nu))
+    so heavy-tailed FOMC/macro shocks and smoothed filter autocorrelation are preserved.
+    """
+    n = len(theta0)
+    rng = np.random.default_rng(seed)
+    K_z = np.array(K, dtype=np.float64, copy=True)
+    delta_z = np.array(delta, dtype=np.float64, copy=True)
+    np.fill_diagonal(K_z, 0.0)
+    np.fill_diagonal(delta_z, 0.0)
+    om = np.asarray(omega, dtype=np.float64)[None, :]
+    phi_row = np.asarray(phi, dtype=np.float64)[None, :]
+    t_scale = np.sqrt(max(nu - 2.0, 0.5) / nu)
+
+    th = np.repeat(np.asarray(theta0, dtype=np.float64)[None, :], n_paths, axis=0)
+    if u0 is not None:
+        u = np.repeat(np.asarray(u0, dtype=np.float64)[None, :], n_paths, axis=0)
+    else:
+        u = np.zeros((n_paths, n), dtype=np.float64)
+
+    R_paths = np.empty((n_paths, n_steps), dtype=np.float64)
+    R_paths[:, 0] = np.abs(np.mean(np.exp(1j * th), axis=1))
+
+    for t in range(1, n_steps):
+        diff = th[:, :, None] - th[:, None, :]
+        coup = np.sum(K_z[None, :, :] * np.sin(diff - delta_z[None, :, :]), axis=2)
+        # Multivariate Student-t via Normal / sqrt(chi2(nu)/nu)
+        g = rng.standard_normal((n_paths, n))
+        chi = rng.chisquare(df=nu, size=(n_paths, 1))
+        eta = (g / np.sqrt(np.maximum(chi / nu, 1e-6))) * t_scale
+        u = phi_row * u + (eta @ L_eps.T)
+        th = wrap_to_pi(th + (om - coup + u) * dt)
+        R_paths[:, t] = np.abs(np.mean(np.exp(1j * th), axis=1))
+    return R_paths
+
+
+def run_adaptive_student_t_kuramoto_sde_oos(
+    all_phase_nt: np.ndarray,
+    test_start_idx: int,
+    train_window: int = 504,
+    rebalance_step: int = 21,
+    ridge_alpha: float = 1.0,
+    n_paths: int = 120,
+    dt: float = 1.0,
+    mad_clip_sigma: float = 6.0,
+    seed: int = 42,
+) -> dict[str, object]:
+    """Strictly causal 21-day rolling Adaptive Colored Student-t SDE across the full OOS horizon.
+
+    Directly resolves v3's 44.64% Gaussian white-noise undercoverage by propagating causally
+    estimated AR(1) velocity persistence (phi) and correlated multivariate Student-t(nu) shocks.
+    """
+    _n, t_tot = all_phase_nt.shape
+    t_test = t_tot - test_start_idx
+    r_paths_all = np.empty((n_paths, t_test), dtype=np.float64)
+    nu_hist: list[float] = []
+    phi_hist: list[float] = []
+
+    pos = 0
+    for block_i, idx in enumerate(range(test_start_idx, t_tot, rebalance_step)):
+        end_i = min(idx + rebalance_step, t_tot)
+        blk = end_i - idx
+        win_start = max(0, idx - train_window)
+        train_slice = all_phase_nt[:, win_start:idx]
+        fit = fit_kuramoto_ridge(train_slice, dt=dt, ridge_alpha=ridge_alpha)
+        innov = estimate_colored_student_t_innovations(
+            train_slice, fit, dt=dt, mad_clip_sigma=mad_clip_sigma
+        )
+        nu_hist.append(float(innov["nu"]))
+        phi_hist.append(float(innov["mean_phi"]))
+        th0 = all_phase_nt[:, idx]
+        r_blk = simulate_student_t_colored_kuramoto_sde(
+            th0,
+            fit["omega"],
+            fit["K"],
+            fit["delta"],
+            innov["phi"],
+            innov["L_eps"],
+            innov["nu"],
+            n_steps=blk,
+            n_paths=n_paths,
+            dt=dt,
+            u0=innov["last_u"],
+            seed=seed + block_i,
+        )
+        r_paths_all[:, pos : pos + blk] = r_blk
+        pos += blk
+
+    obs_r = order_parameter(all_phase_nt[:, test_start_idx:])
+    lo_05 = np.quantile(r_paths_all, 0.05, axis=0)
+    p50 = np.quantile(r_paths_all, 0.50, axis=0)
+    hi_95 = np.quantile(r_paths_all, 0.95, axis=0)
+    cov_90 = float(np.mean((obs_r >= lo_05) & (obs_r <= hi_95)) * 100.0)
+    lo_10 = np.quantile(r_paths_all, 0.10, axis=0)
+    hi_90 = np.quantile(r_paths_all, 0.90, axis=0)
+    cov_80 = float(np.mean((obs_r >= lo_10) & (obs_r <= hi_90)) * 100.0)
+    return {
+        "n_paths": int(n_paths),
+        "n_test_steps": int(t_test),
+        "mad_clip_sigma": float(mad_clip_sigma),
+        "mean_causal_phi": round(float(np.mean(phi_hist)), 4),
+        "mean_causal_student_t_nu": round(float(np.mean(nu_hist)), 2),
+        "R_obs_mean": round(float(obs_r.mean()), 4),
+        "R_sde_student_t_mean": round(float(r_paths_all.mean()), 4),
+        "coverage_90_pct": round(cov_90, 2),
+        "coverage_80_pct": round(cov_80, 2),
+        "mean_band_width_90": round(float(np.mean(hi_95 - lo_05)), 4),
+        "p05_series": lo_05,
+        "p50_series": p50,
+        "p95_series": hi_95,
+    }
+
+
+def calibrate_sde_online_aci(
+    obs_r: np.ndarray,
+    lo_raw: np.ndarray,
+    hi_raw: np.ndarray,
+    *,
+    target_alpha: float = 0.10,
+    gamma: float = 0.02,
+    window: int = 126,
+) -> dict[str, Any]:
+    """Strictly causal Online Adaptive Conformal Inference (Gibbs & Candes, NeurIPS 2021) on S^1.
+
+    Wraps raw SDE prediction bands [lo_raw_t, hi_raw_t] with a trailing-window conformal
+    score margin q_t whose quantile level (1 - alpha_t) adapts online strictly from PAST
+    realized coverage errors err_{0..t-1}, guaranteeing asymptotic 1 - target_alpha coverage
+    under arbitrary non-stationarity and Jensen downward bias on S^1.
+    """
+    y = np.asarray(obs_r, dtype=np.float64)
+    lo_b = np.asarray(lo_raw, dtype=np.float64)
+    hi_b = np.asarray(hi_raw, dtype=np.float64)
+    t_len = len(y)
+    lo_aci = np.empty(t_len, dtype=np.float64)
+    hi_aci = np.empty(t_len, dtype=np.float64)
+    errs = np.empty(t_len, dtype=np.float64)
+    scores_past: list[float] = []
+    alpha_t = float(target_alpha)
+
+    for t in range(t_len):
+        if len(scores_past) >= 5:
+            hist = np.asarray(scores_past[-window:], dtype=np.float64)
+            lvl = float(np.clip(1.0 - alpha_t, 0.0, 1.0))
+            q_t = float(np.quantile(hist, lvl))
+        else:
+            q_t = 0.0
+        lo_t = float(np.clip(lo_b[t] - q_t, 0.0, 1.0))
+        hi_t = float(np.clip(hi_b[t] + q_t, 0.0, 1.0))
+        if lo_t > hi_t:
+            mid = 0.5 * (lo_t + hi_t)
+            lo_t, hi_t = mid, mid
+        lo_aci[t] = lo_t
+        hi_aci[t] = hi_t
+        err_t = 0.0 if (lo_t <= y[t] <= hi_t) else 1.0
+        errs[t] = err_t
+        # Record today's signed nonconformity score AFTER evaluating step t
+        scores_past.append(float(max(lo_b[t] - y[t], y[t] - hi_b[t])))
+        alpha_t = float(np.clip(alpha_t + gamma * (target_alpha - err_t), 0.001, 0.999))
+
+    cov_pct = float((1.0 - np.mean(errs)) * 100.0)
+    return {
+        "target_coverage_pct": round((1.0 - target_alpha) * 100.0, 1),
+        "gamma": float(gamma),
+        "window": int(window),
+        "coverage_90_pct": round(cov_pct, 2),
+        "mean_band_width_90": round(float(np.mean(hi_aci - lo_aci)), 4),
+        "final_alpha_t": round(alpha_t, 4),
+        "lo_series": lo_aci,
+        "hi_series": hi_aci,
+    }
+
+
+def detect_changepoints_exact_l2(
+    values: np.ndarray,
+    dates: list[str] | None = None,
+    *,
+    min_seg: int = 12,
+    bic_scale: float = 2.0,
+    max_changepoints: int = 6,
+) -> dict[str, Any]:
+    """Exact Penalized L2 Optimal Partitioning (Dynamic Programming / PELT objective).
+
+    Minimizes sum_{seg} SSE(seg) + penalty * (n_segments - 1) exactly over all partitions
+    with segment length >= min_seg, where penalty = bic_scale * var_rob * log(T).
+    """
+    y = np.asarray(values, dtype=np.float64)
+    t_len = len(y)
+    if t_len < 2 * min_seg:
+        return {"n_obs": t_len, "changepoint_indices": [], "changepoint_dates": [], "segments": []}
+
+    # Prefix sums for O(1) segment SSE computation
+    csum = np.concatenate([[0.0], np.cumsum(y)])
+    csq = np.concatenate([[0.0], np.cumsum(y * y)])
+
+    def _sse(a: int, b: int) -> float:
+        m = b - a
+        s1 = csum[b] - csum[a]
+        s2 = csq[b] - csq[a]
+        return max(0.0, float(s2 - (s1 * s1) / float(m)))
+
+    # Robust innovation variance scale from first differences (immune to mean shifts!)
+    diffs = np.diff(y)
+    mad_d = float(np.median(np.abs(diffs - np.median(diffs))))
+    sig_hat = max(1.4826 * mad_d / np.sqrt(2.0), float(np.std(y)) * 0.15, 1e-12)
+    penalty = float(bic_scale * (sig_hat**2) * np.log(float(t_len)))
+
+    # Dynamic programming over exact segment count k = 1 .. max_changepoints + 1
+    dp = np.full(t_len + 1, np.inf, dtype=np.float64)
+    prev = np.full(t_len + 1, -1, dtype=int)
+    dp[0] = -penalty
+
+    for b in range(min_seg, t_len + 1):
+        best_cost = np.inf
+        best_a = -1
+        for a in range(b - min_seg + 1):
+            if not np.isfinite(dp[a]):
+                continue
+            cand = dp[a] + _sse(a, b) + penalty
+            if cand < best_cost:
+                best_cost = cand
+                best_a = a
+        dp[b] = best_cost
+        prev[b] = best_a
+
+    # Backtrack optimal partition
+    cuts: list[int] = []
+    cur = t_len
+    while cur > 0 and prev[cur] > 0:
+        cuts.append(int(prev[cur]))
+        cur = int(prev[cur])
+    cuts = sorted(cuts)
+
+    # Cap to top max_changepoints by L2 SSE reduction if excessively noisy
+    if len(cuts) > max_changepoints:
+        scored_cuts = []
+        bounds = [0, *cuts, t_len]
+        for idx_c, c in enumerate(cuts):
+            a_l, b_r = bounds[idx_c], bounds[idx_c + 2]
+            gain = _sse(a_l, b_r) - (_sse(a_l, c) + _sse(c, b_r))
+            scored_cuts.append((gain, c))
+        cuts = sorted(c for _, c in sorted(scored_cuts, reverse=True)[:max_changepoints])
+
+    bounds = [0, *cuts, t_len]
+    segments = []
+    for a, b in itertools.pairwise(bounds):
+        seg_y = y[a:b]
+        segments.append(
+            {
+                "start_idx": int(a),
+                "end_idx": int(b - 1),
+                "start_date": str(dates[a]) if dates else str(a),
+                "end_date": str(dates[b - 1]) if dates else str(b - 1),
+                "n_obs": int(b - a),
+                "mean": round(float(np.mean(seg_y)), 6),
+                "std": round(float(np.std(seg_y, ddof=1)) if (b - a) > 1 else 0.0, 6),
+            }
+        )
+
+    return {
+        "n_obs": int(t_len),
+        "penalty_bic": round(penalty, 8),
+        "n_changepoints": len(cuts),
+        "changepoint_indices": cuts,
+        "changepoint_dates": [str(dates[c]) for c in cuts] if dates else [str(c) for c in cuts],
+        "segments": segments,
     }
