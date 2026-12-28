@@ -41,6 +41,7 @@ Online Adaptive ODE, Colored Student-t SDE + Online Adaptive Conformal Inference
 ## Artifacts and Reproducibility
 
 * **Multi-Page Vector PDF Report:** `output/Kuramoto_Technical_Report.pdf`
+* **Interactive 60-FPS Unit-Circle Phase Simulator:** `output/interactive_kuramoto_lab.html` (generated via `python build_interactive_ui.py`; live HTML5 Canvas `e^{i\theta_k(t)}` & `R(t)` simulator with Treasury, PJM 12-Hub, EEG & Uncoupled Null presets)
 * **Key Figures:** `fig_kuramoto_v4_student_t_and_changepoints.png`, `fig_treasury_sde_and_adaptive.png`, `fig_macro_coupling_regimes.png`, `fig_treasury_oos_1y.png`, `fig_treasury_K_delta.png`, `fig_treasury_causal_phase.png`, `fig_eeg_oos_summary.png`
 * **Reproducibility:**
   ```bash
