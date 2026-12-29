@@ -21,8 +21,10 @@ h1{font-size:27px} h2{font-size:19px} h3{font-size:15px;color:var(--gold)}
 .pbtn{background:var(--s2);border:1px solid var(--bd);color:var(--ink2);border-radius:7px;padding:6px 11px;font-size:11.5px;cursor:pointer}
 .pbtn:hover,.pbtn.active{border-color:var(--gold);color:var(--gold);background:rgba(212,168,83,.15)}
 .pbtn.shock{border-color:rgba(248,113,113,.45);color:var(--rose)}
-.ctrl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px;margin-bottom:14px}
-.ctrl-grid label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--ink2);background:var(--s2);border:1px solid var(--bd);border-radius:8px;padding:10px 12px}
+.ctrl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;margin-bottom:14px}
+.ctrl-grid label{display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ink2);background:var(--s2);border:1px solid var(--bd);border-radius:8px;padding:10px 13px}
+.lbl-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lbl-row strong{font-family:'Cascadia Mono',Consolas,monospace;color:var(--gold);font-size:13px}
 input[type=range]{accent-color:var(--gold);cursor:pointer}
 canvas{background:#0a0e15;border:1px solid rgba(255,255,255,.08);border-radius:10px;width:100%;display:block}
 .live-strip{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;padding:10px 14px;background:#0a0e15;border-left:3px solid var(--gold);border-radius:6px;font-family:'Cascadia Mono',Consolas,monospace;font-size:12.5px}
@@ -46,7 +48,7 @@ td.num{font-family:'Cascadia Mono',Consolas,monospace;font-variant-numeric:tabul
   <div class="kpi"><div class="v">0.912</div><div class="l">Treasury Off-Diagonal PLV</div></div>
   <div class="kpi"><div class="v">p = 0.0020</div><div class="l">500x FFT Surrogate Null (R=0.28)</div></div>
   <div class="kpi"><div class="v">0.567 (73.9%)</div><div class="l">Raw EEG Alpha Mean R (% &lt; 0.05)</div></div>
-  <div class="kpi"><div class="v">0.895 (z=+41.4)</div><div class="l">Cross-Project PJM 12-Hub R(t)</div></div>
+  <div class="kpi"><div class="v">0.89 / 0.74 / 0.83</div><div class="l">3-Grid Fusion: PJM / EU / MISO R(t)</div></div>
 </div>
 
 <section class="panel">
@@ -54,22 +56,23 @@ td.num{font-family:'Cascadia Mono',Consolas,monospace;font-variant-numeric:tabul
   <div class="presets">
     <button class="pbtn active" onclick="applyPreset(10, 2.20, 0.15, 0.22, this)">US Treasury Yield Lock (R&approx;0.93)</button>
     <button class="pbtn" onclick="applyPreset(12, 1.85, 0.25, 0.30, this)">PJM 12-Hub Power Grid (R&approx;0.89)</button>
+    <button class="pbtn" onclick="applyPreset(8, 1.30, 0.35, 0.40, this)">ENTSO-E 8-Zone EU Grid (R&approx;0.74)</button>
     <button class="pbtn" onclick="applyPreset(4, 0.95, 0.45, 0.55, this)">Raw EEG Alpha-Band (R&approx;0.60)</button>
     <button class="pbtn" onclick="applyPreset(12, 0.00, 0.00, 0.35, this)">Uncoupled Null (K=0, R&approx;0.28)</button>
     <button class="pbtn shock" onclick="injectShock()">Inject Dominion Congestion / Phase Shock</button>
     <button class="pbtn" id="btn-pause" onclick="toggleRun()">Pause</button>
   </div>
   <div class="ctrl-grid">
-    <label>Coupling Strength <code>K</code>: <strong id="v-K">2.20</strong>
+    <label><span class="lbl-row"><span>Coupling Strength <code>K</code></span><strong id="v-K">2.20</strong></span>
       <input id="s-K" type="range" min="0" max="4.0" step="0.05" value="2.20" oninput="syncSliders()">
     </label>
-    <label>Phase Frustration <code>&alpha;</code> (rad): <strong id="v-a">0.15</strong>
+    <label><span class="lbl-row"><span>Phase Frustration <code>&alpha;</code> (rad)</span><strong id="v-a">0.15</strong></span>
       <input id="s-a" type="range" min="0" max="1.40" step="0.05" value="0.15" oninput="syncSliders()">
     </label>
-    <label>Innovation Noise <code>&sigma;</code>: <strong id="v-s">0.22</strong>
+    <label><span class="lbl-row"><span>Innovation Noise <code>&sigma;</code></span><strong id="v-s">0.22</strong></span>
       <input id="s-s" type="range" min="0" max="1.50" step="0.02" value="0.22" oninput="syncSliders()">
     </label>
-    <label>Oscillator Nodes <code>N</code>: <strong id="v-N">10</strong>
+    <label><span class="lbl-row"><span>Oscillator Nodes <code>N</code></span><strong id="v-N">10</strong></span>
       <input id="s-N" type="range" min="4" max="24" step="1" value="10" oninput="resetNodes()">
     </label>
   </div>
