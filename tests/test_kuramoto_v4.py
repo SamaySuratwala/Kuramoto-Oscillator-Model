@@ -77,3 +77,20 @@ def test_online_aci_achieves_nominal_coverage_with_zero_lookahead() -> None:
     assert np.allclose(aci1["lo_series"][:301], aci2["lo_series"][:301], atol=1e-12)
     assert np.allclose(aci1["hi_series"][:301], aci2["hi_series"][:301], atol=1e-12)
     assert 85.0 <= aci1["coverage_90_pct"] <= 95.0
+
+
+def test_interactive_lab_html_populates_structural_changepoints(tmp_path) -> None:
+    """Prevent empty Table 2 key-mismatch regressions in output/interactive_kuramoto_lab.html."""
+    from pathlib import Path
+
+    from build_interactive_ui import build_interactive_kuramoto_lab
+
+    repo_root = Path(__file__).resolve().parents[1]
+    out_html = build_interactive_kuramoto_lab(
+        summary_path=repo_root / "output" / "results_summary.json",
+        out_html=tmp_path / "lab.html",
+    )
+    txt = out_html.read_text(encoding="utf-8")
+    assert "<tbody><tr>" in txt
+    assert "2013-02-15" in txt
+    assert "2023-12-14" in txt

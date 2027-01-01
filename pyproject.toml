@@ -1,3 +1,13 @@
+[project]
+name = "kuramoto-v2"
+version = "4.0.0"
+description = "Kuramoto-Sakaguchi Oscillator Network v4: Adaptive ODE, Colored Student-t SDE + Online ACI, Exact L2 Changepoints, and Raw-uV Hilbert EEG"
+requires-python = ">=3.11"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"

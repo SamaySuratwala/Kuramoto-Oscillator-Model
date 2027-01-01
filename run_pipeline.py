@@ -1,4 +1,4 @@
-"""Kuramoto Oscillator Model v3 (Adaptive Online + Stochastic SDE + Macro Rates Regimes + Raw Hilbert EEG).
+"""Kuramoto Oscillator Model v4 (Adaptive Online + Colored Student-t SDE + Online ACI + Exact L2 Changepoints + Raw Hilbert EEG).
 
 Runs end-to-end from raw U.S. Treasury par yields (2008-2026) + raw Muse EEG voltages (via preprocess_raw_eeg.py)
 and FRED macro series (T10Y2Y, FEDFUNDS) to produce verified JSON metrics, CSV tables, PNGs, and a

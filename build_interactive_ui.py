@@ -22,7 +22,7 @@ def build_interactive_kuramoto_lab(summary_path: Path = SUMMARY_PATH, out_html: 
     oos = tr["oos_1y"]
     nulls = tr["nulls_test"]
     eeg = data["eeg"]
-    cps = ((tr.get("exact_l2_changepoints") or {}).get("short_to_long_asym") or {}).get("segments") or []
+    cps = ((tr.get("structural_changepoints_exact_l2") or {}).get("short_to_long_asym") or {}).get("segments") or []
 
     cp_rows = "".join(
         f"<tr><td class='num'>{html.escape(s['start_date'])} &rarr; {html.escape(s['end_date'])}</td>"
@@ -83,7 +83,7 @@ td.num{{font-family:'Cascadia Mono',Consolas,monospace;font-variant-numeric:tabu
 <header class="masthead">
   <div class="kicker">Kuramoto-Sakaguchi Coupled Oscillator Network v4 &middot; Live Interactive Simulator</div>
   <h1>Real-Time Unit-Circle Phase Synchronization Lab (<code>e<sup>i&theta;<sub>k</sub>(t)</sup></code>)</h1>
-  <p class="mut">{html.escape(data['equation'])} &middot; Validated on {tr['n_total_days']:,}d US Treasury yields ({tr['date_start']} to {tr['date_end']}), PJM 12-Hub Power, and Raw Muse 250 Hz EEG.</p>
+  <p class="mut">{html.escape(data['equation'])} &middot; Interactive canvas uses standard Sakaguchi phase-lag <code>sin(&theta;<sub>j</sub> &minus; &theta;<sub>i</sub> &minus; &alpha;)</code> (<code>&alpha; = &minus;&delta;</code>). Validated on {tr['n_total_days']:,}d US Treasury yields ({tr['date_start']} to {tr['date_end']}), PJM 12-Hub Power, and Raw Muse 250 Hz EEG.</p>
 </header>
 
 <div class="kpis">
